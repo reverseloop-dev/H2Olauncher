@@ -86,7 +86,7 @@ echo "==> Android APK"
 ./gradlew assembleRelease --no-daemon
 
 mkdir -p dist
-OUT="dist/h2o-launcher-1.0-universal.apk"
+OUT="dist/h2o-launcher-1.1-universal.apk"
 cp app/build/outputs/apk/release/app-release.apk "$OUT"
 
 APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"

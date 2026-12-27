@@ -417,7 +417,8 @@ object Bridge {
     @JvmStatic
     fun backgroundStamp(context: Context): Long =
         runCatching {
-            java.io.File(context.filesDir, "background.stamp").lastModified()
+            val file = java.io.File(context.filesDir, "background.stamp")
+            file.readText().trim().toLongOrNull() ?: file.lastModified()
         }.getOrDefault(0L)
 
     @JvmStatic

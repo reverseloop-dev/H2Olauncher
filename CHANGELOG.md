@@ -2,6 +2,28 @@
 
 Tutte le modifiche rilevanti del progetto. Formato basato su Keep a Changelog.
 
+## [1.1] — 2026-12-27
+
+Aggiornamento grafico e correzioni sfondi.
+
+### Aggiunte e redesign
+
+- **Material Design 3 su tutta l'app**: palette tonali M3 per i cinque temi, forme arrotondate (card 16–20, bottoni pill, dialoghi 28), bottoni filled/tonal/outlined, chip filtro, barra di ricerca M3, card risultati, dialoghi e anteprima M3, note/post-it e Risorse riprogettati nello stile Material You.
+- **Icone e dialoghi ripuliti**: header M3 coerente in impostazioni e Informazioni (pulsanti circolari `?` e `X` allineati e della stessa dimensione), editor post-it allineato, contrasto migliore per checkbox, radio, chip e slider in tutti i temi.
+- **GIF in loop nel README**: Risorse (30s), Cartelle/lettere (15s), post-it colorati, creazione nota audio e trascrizione nota audio.
+- **Screenshot README** aggiornati con la nuova grafica M3 (post-it colorati con testi diversi, impostazioni con descrizioni, Cerca, temi, anteprima e guida).
+- **README riorganizzato**: per ogni funzione spiegazione, screenshot e GIF animata in loop; sezioni tecniche in menu a scomparsa; requisiti Android 8.0+ (API 26) in evidenza; tabella benchmark misurata su Redmi 9C (avvio, riposo, ricerca, registrazione, trascrizione) e contatto `4lbis@linuxmail.com`.
+
+### Correzioni
+
+- **Sfondi**: corretto il rendering in tutti i temi (Rosso/Blu/Verde non coprono più il wallpaper con un gradiente; Ink Paper rispetta Immagine/Colore); il cambio tema applica lo sfondo coordinato; la scelta di sfondo H2O/immagine telefono/sistema/colore funziona e resta salvata.
+- **Opacità sfondo**: nuovo default 75%; il vecchio 100% diventa 50% con migrazione una tantum; fino al 100% lo sfondo è ben visibile.
+- **Colore data**: segue automaticamente il colore del tema (Rosso→rossa, Blu→blu, Verde→verde, Default→azzurra, Ink→inchiostro).
+- **Watermark sfondi**: `reverseloop-dev` ingrandito e reso molto trasparente al centro e in basso sui cinque sfondi ridisegnati (Rosso, Blu, Verde, Ink Paper 1/2).
+- Inclusi anche i fix a picker cartelle, rilevanza della ricerca semantica, anteprima con “Apri cartella” e leggibilità dei dialoghi Cerca.
+
+---
+
 ## [1.0] — 2026-12-27
 
 Prima versione pubblica completa del launcher H2O.

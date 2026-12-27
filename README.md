@@ -1,262 +1,210 @@
 # H2O Launcher
 
-<p align="center">
-  <img src="logo.jpeg" width="180" alt="Logo H2O Launcher">
-</p>
+**Android 8.0 o successivo (API 26)** · APK universale per **`arm64-v8a` e `x86_64`** · [Release v1.1](https://github.com/reverseloop-dev/H2Olauncher/releases/tag/v1.1)
 
-<p align="center">
-  <a href="https://github.com/reverseloop-dev/H2Olauncher/releases/tag/v1.0"><img src="https://img.shields.io/badge/release-v1.0-blue" alt="Release v1.0"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-green" alt="Licenza GPL-3.0-or-later"></a>
-  <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3ddc84" alt="Android 8.0+ (API 26)">
-</p>
+H2O Launcher è un launcher Android gratuito, riprogettato con **Material Design 3**. Riunisce sei pagine — Home/Preferiti, Usate spesso, Cartelle/Tutte le app, Note, Risorse e Cerca — e permette di cercare foto e documenti direttamente sul dispositivo, anche senza connessione dopo il download iniziale del modello.
 
-**H2O Launcher** è un launcher Android nativo scritto in **Rust** (`eframe`/`egui` + `NativeActivity`), con un bridge JNI minimo in Kotlin per le API di sistema. È un progetto personale gratuito e portato avanti con priorità: un launcher veloce, leggibile, con supporto al font **OpenDyslexic** e capace di **cercare davvero** tra foto e documenti del telefono, anche offline.
-
-> **Stato 1.0** — prima versione pubblica completa. Il progetto è in evoluzione: la grafica è volutamente essenziale/spartana e possono esserci bug residui. La ricerca semantica e visiva continua a essere migliorata e testata.
->
-> **Futuro**: quando il linguaggio [Blood](https://github.com/anomalyco/blood) sarà maturo e affidabile, è prevista la riscrittura di H2O in Blood.
-
-<p align="center">
-  <img src="docs/screenshots/themes.png" width="100%" alt="Temi di H2O Launcher: Default, Rosso, Blu, Verde e Ink Paper">
-</p>
-<p align="center"><em>Cinque temi coordinati: Default, Rosso, Blu, Verde e Ink Paper. Nei temi a colori il quadrante segue la tinta; Ink Paper resta in scala di grigi.</em></p>
-
----
-
-## Caratteristiche principali
-
-- **6 pagine**: Home/Preferiti, Usate spesso, Cartelle/Tutte le app, Note, Risorse, Cerca.
-- **Impostazioni per pagina**: ogni pagina ha il proprio ingranaggio in alto a destra con **solo** le opzioni di quella pagina. Impostazioni globali e Accessibilità sono solo su Home; Cerca ha le proprie opzioni.
-- **Ricerca semantica e visiva locale**:
-  - modello visivo **ML Kit** on-device per oggetti/scene nelle foto e OCR del testo;
-  - modello semantico **multilingual-e5-small** per documenti e testo, ibridato con ricerca lessicale;
-  - risultati per pertinenza, miniature, **anteprima al tocco** e pulsante **Apri cartella**;
-  - cartelle selezionabili (DCIM, Pictures, Documents, Download, WhatsApp, Telegram o personalizzata) e guida **?** integrata.
-- **Note**:
-  - **post-it** con 4 colori, data, modifica, anteprima e altezza massima 20 righe con scroll verticale;
-  - **note audio** con 6 colori e icona **tavolozza da pittore**;
-  - ordine sezioni configurabile: “Post-it prima” o “Note audio prima”;
-  - dettatura e trascrizione **tinyASR** (offline, predefinito, con anteprima live durante la dettatura) o **Whisper locale** (per termini medici, tecnici, astronomici e vocabolario specialistico);
-  - spinner animato e blocco di chiusura durante registrazione/trascrizione per non perdere il testo.
-- **Temi e sfondi**: Default, Rosso, Blu, Verde, **Ink Paper** (carta e inchiostro con scala di grigi leggibile); sfondi Mare, Spiaggia, Tramonto, Rosso, Blu, Verde e due Ink Paper (con testo `reverseloop-dev`).
-- **Selettore pagine a quadrante**: disco in basso al centro, stile orologio antico, con animazione sincronizzata allo swipe (vedi [Temi, sfondi e selettore pagine](#temi-sfondi-e-selettore-pagine)).
-- **Risorse**: monitoraggio CPU, RAM, spazio, batteria, traffico di rete e grafici; toggle microfono; accesso al menu Privacy per il blocco fotocamera.
-- **Accessibilità**: font **OpenDyslexic** attivabile dalle impostazioni.
-- **Licenza** GNU GPL-3.0-or-later — vedi [LICENSE](LICENSE) e [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
----
-
----|---|
-| Sistema | Android 8.0 o successivo (API 26) |
-| ABI | `arm64-v8a` e `x86_64` (APK universale) |
-| Launcher predefinito | Impostazioni Android → App → App predefinite → Home → H2O Launcher (il percorso può variare con il produttore) |
-
-Al primo uso dei servizi che lo richiedono concedi i permessi: microfono (dettatura/note audio), Accesso a tutti i file (cartelle Cerca), Accesso utilizzo (nomi app in Risorse). I modelli embedding/Whisper vengono scaricati al primo utilizzo (serve connessione).
-
----
-
-## Screenshot
-
-### Home e Risorse
-
-<p align="center">
-  <img src="docs/screenshots/home-default.png" width="300" alt="Home tema Default con sfondo Mare">
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/resources.png" width="300" alt="Pagina Risorse con grafici CPU, RAM, batteria e rete">
-</p>
-<p align="center"><em>A sinistra: Home in tema Default con sfondo Mare. A destra: Risorse con monitoraggio in tempo reale e grafici.</em></p>
-
-<p align="center">
-  <img src="docs/screenshots/home-red.png" width="220" alt="Home tema Rosso">
-  <img src="docs/screenshots/home-blue.png" width="220" alt="Home tema Blu">
-  <img src="docs/screenshots/home-green.png" width="220" alt="Home tema Verde">
-</p>
-<p align="center"><em>I tre temi a colori con sfondo dedicato: Rosso, Blu e Verde.</em></p>
-
-### Note, post-it e note audio
-
-<p align="center">
-  <img src="docs/screenshots/notes-postit.png" width="300" alt="Note con post-it colorati">
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/notes-audio.png" width="300" alt="Note audio con 6 colori e icone tavolozza">
-</p>
-<p align="center"><em>Post-it in 4 colori e note audio in 6 colori con icona tavolozza da pittore.</em></p>
-
-<p align="center">
-  <img src="docs/screenshots/note-editor.png" width="300" alt="Editor nuovo post-it con colori e dettatura">
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/settings-notes.png" width="300" alt="Impostazioni Note: tinyASR, Whisper e ordine sezioni">
-</p>
-<p align="center"><em>Editor post-it con colori e Dettatura; impostazioni Note con motore di trascrizione e ordine sezioni.</em></p>
-
-### Ricerca locale: foto, documenti, cartelle e anteprima
-
-<p align="center">
-  <img src="docs/screenshots/search-results.png" width="300" alt="Risultati ricerca auto: foto e SMS bollo">
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/search-preview.png" width="300" alt="Anteprima risultato foto con pulsante Apri cartella">
-</p>
-<p align="center"><em>Query <code>auto</code>: la foto dell'auto (modello visivo) e l'SMS del bollo (ricerca semantica). Al tocco si apre l'Anteprima con <strong>Apri cartella</strong>.</em></p>
-
-<p align="center">
-  <img src="docs/screenshots/search-options.png" width="300" alt="Impostazioni ricerca con scelta cartelle">
-  &nbsp;&nbsp;
-  <img src="docs/screenshots/search-help.png" width="300" alt="Guida Come funziona la ricerca">
-</p>
-<p align="center"><em>Selezione cartelle in Ricerca locale e guida integrata <strong>?</strong> con spiegazione ed esempi.</em></p>
-
-### Ink Paper
-
-<p align="center">
-  <img src="docs/screenshots/home-ink.png" width="300" alt="Home tema Ink Paper">
-</p>
-<p align="center"><em>Ink Paper: carta, inchiostro, scala di grigi e bordi visibili; selettore pagine e colori seguono la modalità tema.</em></p>
-
----
-
-## Installazione
-
-Scarica l'APK della versione **1.0** dalla pagina [GitHub Releases](https://github.com/reverseloop-dev/H2Olauncher/releases/tag/v1.0):
-
-```bash
-# esempio con adb
-adb install -r h2o-launcher-1.0-universal.apk
-```
+La versione **1.1** include temi, note con dettatura e trascrizione, e ricerca semantica e visiva locale. Il progetto è in evoluzione; possono restare bug e la ricerca continua a essere migliorata.
 
 | Requisito | Valore |
-|---
+|---|---|
+| Sistema | Android 8.0 o successivo (API 26) |
+| ABI | `arm64-v8a` e `x86_64` (APK universale) |
+| Licenza | GNU GPL-3.0-or-later |
 
-## Pagine e impostazioni
+## Home, temi e navigazione
 
-1. **Home / Preferiti** — orologio e data fissi, fino a 8 app preferite in griglia 4×2. Ingranaggio in alto a destra con impostazioni globali: **Generali** (pagina iniziale), **Tema**, **Preferiti**, **Orologio**, **Sfondo**, **Accessibilità** (OpenDyslexic).
-2. **Usate spesso** — app ordinate per uso, cartelle personalizzate, rinomina/elimina, pannello cartella. Ingranaggio con solo le opzioni di questa pagina.
-3. **Cartelle / Tutte le app** — griglia alfabetica A–Z apribile e vista “Tutte le app” continua, con cartelle per lettera. Ingranaggio con opzioni griglia/colonne.
-4. **Note** — post-it e note audio, dettatura, trascrizione, colori, ordine sezioni. Ingranaggio con solo le opzioni Note.
-5. **Risorse** — monitoraggio in tempo reale: CPU, RAM, spazio, batteria, grafici e traffico rete; pulsanti **MICROFONO MUTO/ATTIVO** e **FOTOCAMERA (ATTIVA/BLOCCATA)**.
-6. **Cerca** — ricerca locale semantica/visiva, anteprima risultati, scelta cartelle; pulsanti **?** (guida) e ingranaggio (opzioni ricerca).
+Scegli tra Default, Rosso, Blu, Verde e Ink Paper. I temi a colori coordinano quadrante e data; Ink Paper usa carta, inchiostro e una scala di grigi. La Home ospita fino a 8 preferiti. Il selettore circolare in basso consente di passare tra le sei pagine con un tocco o uno swipe.
 
-Ogni menu impostazioni termina con la firma centrata `written by reverseloop-dev`.
+<p align="center"><img src="docs/screenshots/themes.png" width="720" alt="I cinque temi di H2O Launcher: Default, Rosso, Blu, Verde e Ink Paper"></p>
+<p align="center"><em>Temi coordinati, dal colore alla modalità carta e inchiostro.</em></p>
 
----
+<p align="center">
+  <img src="docs/screenshots/home-default.png" width="240" alt="Home Default con sfondo Mare">
+  <img src="docs/screenshots/home-red.png" width="180" alt="Home con tema Rosso">
+  <img src="docs/screenshots/home-blue.png" width="180" alt="Home con tema Blu">
+  <img src="docs/screenshots/home-green.png" width="180" alt="Home con tema Verde">
+  <img src="docs/screenshots/home-ink.png" width="240" alt="Home con tema Ink Paper">
+</p>
+<p align="center"><em>Home nei cinque temi. Gli sfondi ridisegnati mostrano in trasparenza il watermark <code>reverseloop-dev</code>.</em></p>
 
-## Ricerca semantica e visiva
+La pagina **Risorse** visualizza CPU, RAM, spazio, batteria e traffico di rete con grafici. La pagina **Cartelle** organizza le app per lettera; le cartelle-lettera si aprono e si richiudono con un conto alla rovescia.
 
-La ricerca di H2O è **locale**: foto e documenti restano sul dispositivo e non vengono caricati online. Solo il download iniziale del modello semantico richiede connessione dati.
+<p align="center"><img src="docs/screenshots/resources.gif" width="300" alt="Grafici animati di CPU, RAM, batteria e rete; GIF in loop di 30 secondi"></p>
+<p align="center"><em>Monitoraggio delle risorse (GIF animata in loop) — 30 secondi.</em></p>
 
-### Come funziona
+<p align="center"><img src="docs/screenshots/lettere.gif" width="300" alt="Apertura e chiusura delle cartelle-lettera; GIF in loop di 15 secondi"></p>
+<p align="center"><em>Cartelle-lettera e conto alla rovescia per la chiusura (GIF animata in loop) — 15 secondi.</em></p>
 
-- **Foto e immagini — modello visivo locale (ML Kit)**\
-  Ogni foto viene analizzata con etichettatura di oggetti/scene e OCR del testo presente. Le etichette visive vengono arricchite con termini italiani per migliorare la ricerca.\
-  **Esempio foto**: cerchi `auto` oppure `auto che corre` e compare la foto dell'auto anche se non contiene testo; se nella foto c'è un cartello con scritto `officina`, la trovi anche cercando `officina`.
-- **Documenti e testi — modello semantico multilingue**\
-  I documenti vengono trasformati in vettori con `multilingual-e5-small` (embedding 384d, quantizzato ONNX) e confrontati per significato; la ricerca combina similarità semantica e corrispondenza lessicale, con soglia di pertinenza, stopword e sinonimi.\
-  **Esempio documento**: cerchi `bolletta luce` e compare una fattura che parla di “energia elettrica” anche se non usa quelle parole; cerchi `farmacia` e trovi la ricevuta della farmacia; cerchi `contratto affitto` e trovi contratto e chat pertinenti.
-- **Risultati**: ordinati per punteggio di pertinenza; le foto mostrano una miniatura, i documenti un estratto. Toccando un risultato si apre l'**Anteprima** (foto grande o testo) con il pulsante **Apri cartella** che apre il file manager del telefono nella cartella del file.
+## Note, post-it e note audio
 
-### Cartelle e formati
+La pagina Note combina appunti rapidi e registrazioni. Puoi scegliere l’ordine delle sezioni: **“Post-it prima”** o **“Note audio prima”**. Le note audio possono essere trascritte in un post-it conservando la registrazione.
 
-Dall'ingranaggio di **Cerca** puoi selezionare:
+- **post-it** con 4 colori, data, modifica, anteprima e altezza massima 20 righe con scroll verticale;
+- **note audio** con 6 colori e icona **tavolozza da pittore**;
+- **ordine sezioni** configurabile: “Post-it prima” o “Note audio prima”;
+- **dettatura e trascrizione** tinyASR (offline, predefinito, con anteprima live durante la dettatura) o Whisper locale (per termini medici, tecnici, astronomici e vocabolario specialistico).
 
-- **DCIM (foto)**
-- **Pictures (immagini)**
-- **Documents (documenti)**
-- **Download**
-- **WhatsApp (foto e documenti)**
-- **Telegram (foto e documenti)**
-- **Scegli cartella…** per una cartella personalizzata (picker Android)
-- la cartella H2O `externalFilesDir/search/docs` è sempre inclusa
+<p align="center">
+  <img src="docs/screenshots/notes-postit.png" width="300" alt="Quattro post-it colorati con testi diversi">
+  <img src="docs/screenshots/notes-audio.png" width="300" alt="Note audio colorate con icona tavolozza e anteprima dei post-it">
+  <img src="docs/screenshots/audio-colors.png" width="300" alt="Dialogo Colore nota audio con i sei colori disponibili">
+</p>
+<p align="center"><em>A sinistra: quattro post-it colorati, ognuno con un testo diverso. Al centro: note audio colorate con l’icona tavolozza. A destra: la tavolozza completa con i 6 colori per le note audio.</em></p>
 
-Per le cartelle condivise serve **Accesso a tutti i file** (pulsante *Abilita accesso file* nella finestra). Dopo la scelta premi **Indicizza ora**. Limite di sicurezza: 800 file per indicizzazione.\
-**Formati supportati**: `jpg`, `jpeg`, `png`, `webp`, `pdf`, `txt`, `md`, `eml`, `json`, `csv`, `html`, `htm`, `log`.
+<p align="center">
+  <img src="docs/screenshots/note-editor.png" width="300" alt="Editor del post-it con scelta colore e dettatura">
+  <img src="docs/screenshots/settings-notes.png" width="300" alt="Impostazioni Note con descrizioni di tinyASR, Whisper e ordine delle sezioni">
+</p>
+<p align="center"><em>Editor del post-it e menu delle impostazioni Note con le descrizioni delle opzioni di dettatura, trascrizione e ordine sezioni.</em></p>
 
-**Modelli e librerie**: [intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) · [Xenova/multilingual-e5-small](https://huggingface.co/Xenova/multilingual-e5-small) · [fastembed-rs](https://github.com/Anush008/fastembed-rs) · [ML Kit Image Labeling](https://developers.google.com/ml-kit/vision/image-labeling/android) · [ML Kit Text Recognition](https://developers.google.com/ml-kit/vision/text-recognition/v2/android).
+<p align="center"><img src="docs/screenshots/postit.gif" width="240" alt="Creazione di un post-it colorato; GIF animata in loop"></p>
+<p align="center"><em>Creazione di un post-it colorato (GIF animata in loop).</em></p>
 
----
+<p align="center"><img src="docs/screenshots/audio.gif" width="240" alt="Creazione di una nota audio; GIF animata in loop"></p>
+<p align="center"><em>Registrazione di una nota audio (GIF animata in loop).</em></p>
 
-## Dettatura e trascrizione
+<p align="center"><img src="docs/screenshots/trascrizione.gif" width="240" alt="Trascrizione di una nota audio in un post-it; GIF animata in loop"></p>
+<p align="center"><em>Trascrizione di una nota audio in un post-it (GIF animata in loop).</em></p>
 
-La dettatura è disponibile nell'editor post-it (nuovo o modifica) e la trascrizione nelle note audio. Il motore si sceglie in **Note → ingranaggio**:
+## Impostazioni
 
-| Motore | Predefinito | Download | Note |
-|---|---|---|---|
-| **tinyASR** | Sì | Incluso nell'APK (modello Telegram `en-es-it-pt`) | Offline, veloce, **anteprima live** durante la dettatura; adatto all'uso quotidiano |
-| **Whisper locale** | No | `ggml-base-q5_1` (~60 MB) al primo uso | Locale via `whisper.cpp`/`whisper-rs`; richiede connessione la prima volta; utile per termini medici, tecnici, astronomici e vocabolario specialistico |
+Le impostazioni sono organizzate in **schede per pagina** e mostrano descrizioni accanto alle opzioni. Dalla Home trovi le scelte generali, tema, preferiti, orologio, sfondo e accessibilità; le pagine Note e Cerca hanno opzioni dedicate. Nell’intestazione, **?** apre la guida e **X** chiude il pannello; in fondo compare la firma `written by reverseloop-dev`.
 
-- **tinyASR**: modello Telegram multilingue it/en/es/pt, GPL-3.0-or-later. Riferimenti: [GitHub tinyASR](https://github.com/dkaraush/tinyasr), [TelegramMessenger/TinyASR su Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR), [benchmark tinyASR](https://dkaraush.github.io/tinyasr/benchmark.html).
-- **Whisper**: [openai/whisper](https://github.com/openai/whisper), [ggml-org/whisper.cpp](https://github.com/ggml-org/whisper.cpp), [modelli ggml su Hugging Face](https://huggingface.co/ggerganov/whisper.cpp). Modello `ggml-base-q5_1.bin` (MIT), scaricato con verifica SHA-256.
-- **Velocità**: modelli tenuti in cache da un worker persistente con più thread; tinyASR trascrive in streaming mentre parli, Whisper base trascrive un audio breve in circa 9–10 secondi. Spinner animato e blocco di chiusura durante l'elaborazione.
-- La dettatura viene aggiunta al post-it al termine; le note audio possono essere trascritte in post-it conservando l'audio.
+<p align="center">
+  <img src="docs/screenshots/settings-main.png" width="240" alt="Impostazioni principali con opzioni e descrizioni">
+  <img src="docs/screenshots/settings-theme.png" width="240" alt="Impostazioni per la scelta del tema">
+  <img src="docs/screenshots/settings-background.png" width="240" alt="Impostazioni per la scelta dello sfondo e dell’opacità">
+  <img src="docs/screenshots/info.png" width="240" alt="Finestra Informazioni su H2O con funzioni principali e contatti">
+</p>
+<p align="center"><em>Impostazioni principali, tema, sfondo e finestra Informazioni; ogni schermata spiega le opzioni disponibili. Il menu Note con le descrizioni è mostrato nella sezione precedente.</em></p>
 
----
+## Cerca foto e documenti
 
-## Temi, sfondi e selettore pagine
+La ricerca è **locale e privata**: foto e documenti vengono analizzati e cercati sul dispositivo, non caricati online. Una ricerca può trovare immagini tramite etichette visive e testo OCR, e documenti tramite significato e corrispondenze lessicali.
 
-- **Temi**: Default, Rosso, Blu, Verde, **Ink Paper**. Nei temi a colori il quadrante segue la tinta; Ink Paper usa carta/inchiostro con scala di grigi leggibile.
-- **Sfondi inclusi**: Mare, Spiaggia, Tramonto, Rosso, Blu, Verde, Ink Paper 1, Ink Paper 2 (testo `reverseloop-dev`).
-- **Selettore pagine**: quadrante circolare in basso al centro, stile orologio antico, con numero pagina scorrevole sincronizzato allo swipe — il numero entra da destra quando avanzi, da sinistra quando torni indietro — e lancetta rotante; i tocchi sul bordo permettono di saltare alla pagina.
+Per esempio, la query **`auto`** restituisce due risultati distinti: **`foto_1`**, la foto di un’auto rossa riconosciuta dal modello visivo on-device tramite etichette/scene ML Kit (`Vehicle`/`Car`) e arricchimento in italiano; e **`sms_export`**, un messaggio di testo che ricorda “domani scade il bollo auto…” trovato con ricerca semantica e lessicale. Sono due fonti diverse che corrispondono a “auto”: **la foto non raffigura un bollo auto**. Altri esempi: **`auto che corre`** per una foto, **`farmacia`**, **`bolletta luce`** e **`contratto affitto`** per documenti e testi.
 
----
+I risultati mostrano una miniatura o un estratto; toccandoli si apre l’anteprima, da cui puoi usare **Apri cartella**. In Cerca puoi selezionare le cartelle da indicizzare e consultare la guida **?**.
 
-## Risorse, privacy e fotocamera
+<p align="center">
+  <img src="docs/screenshots/search-results.png" width="300" alt="Risultati della ricerca auto: foto_1 dell’auto rossa e sms_export sul bollo">
+  <img src="docs/screenshots/search-preview.png" width="300" alt="Anteprima di un risultato fotografico con pulsante Apri cartella">
+</p>
+<p align="center"><em>Risultati distinti per immagini e testi, con anteprima e accesso alla cartella.</em></p>
 
-- **Risorse** mostra CPU, RAM, spazio, batteria, traffico rete e grafici in tempo reale; l'accesso utilizzo (se concesso) permette di vedere i nomi delle app in uso.
-- **Microfono**: il pulsante attiva/disattiva il mute di sistema (`AudioManager.isMicrophoneMute`); stato riflesso dall'etichetta.
-- **Fotocamera**: su Android 10+ un'app normale non può bloccare direttamente la fotocamera di sistema. Se H2O **non** è Device Owner/Profile Owner, il pulsante **FOTOCAMERA** apre il **menu Privacy di Android** (“Accesso alla fotocamera”), dove l'utente può disattivare l'accesso. Se H2O è Device Owner/Profile Owner, il pulsante attiva/disattiva direttamente il blocco.
-- **Permessi** (da `AndroidManifest.xml`): `QUERY_ALL_PACKAGES` (elenco app), `INTERNET` (download iniziale modelli), `RECORD_AUDIO` e `MODIFY_AUDIO_SETTINGS` (dettatura, note audio, mute), `PACKAGE_USAGE_STATS` (app frequenti/nomi in Risorse), `MANAGE_EXTERNAL_STORAGE` (cartelle scelte in Cerca, Android 11+), `READ_EXTERNAL_STORAGE` (maxSdk 32, Android ≤12), `MANAGE_DEVICE_POLICY_CAMERA` e `MANAGE_DEVICE_POLICY_ACROSS_USERS` (blocco fotocamera come Device Owner).
-- **Nessun contenuto** di foto/documenti viene caricato online; gli embedding e le trascrizioni avvengono sul dispositivo.
+<p align="center">
+  <img src="docs/screenshots/search-options.png" width="300" alt="Opzioni di ricerca con selezione delle cartelle">
+  <img src="docs/screenshots/search-help.png" width="300" alt="Guida integrata che spiega come funziona la ricerca">
+</p>
+<p align="center"><em>Scelta delle cartelle e guida integrata alla ricerca.</em></p>
 
----
+## Temi, sfondi e accessibilità
 
-## FAQ
+Oltre ai cinque temi, puoi scegliere sfondi inclusi — Mare, Spiaggia, Tramonto, Rosso, Blu, Verde e due varianti Ink Paper — oppure un’immagine, lo sfondo di sistema o un colore. Il tema applica uno sfondo coordinato, ma puoi sostituirlo. L’opacità predefinita è **75%**; la migrazione dalle versioni precedenti converte una sola volta il vecchio **100% in 50%**. Puoi regolare l’opacità fino al **100%**. I cinque sfondi ridisegnati Rosso, Blu, Verde e Ink Paper 1/2 includono il watermark semitrasparente `reverseloop-dev`. Il font **OpenDyslexic** si attiva dalle impostazioni.
 
-**La ricerca funziona offline?**\
-Sì: foto e documenti vengono indicizzati e cercati sul dispositivo. Solo il primo download dei modelli (embedding semantico, e Whisper se scelto) richiede connessione.
+## Benchmark indicativo
 
-**Perché il pulsante FOTOCAMERA apre il menu Privacy invece di bloccare subito?**\
-Perché su Android 10+ un'app normale non può disattivare direttamente la fotocamera di sistema. Se H2O non è Device Owner/Profile Owner, apre il menu Privacy di Android dove puoi disattivarne l'accesso; con H2O Device Owner/Profile Owner il blocco è diretto.
+Misure raccolte su **Redmi 9C M2006C3MG**, Android 13, **MediaTek Helio G35 (mt6765)**, circa **2,8 GB di RAM**, schermo **720 × 1600**. Sono indicative, non misure di laboratorio.
 
-**TalkBack è supportato?**\
-No: eframe con `NativeActivity` non espone AccessKit su Android. L'accessibilità di H2O agisce sul font OpenDyslexic (e sulla leggibilità generale dell'interfaccia).
+| Operazione | Tempo / carico | RAM PSS |
+|---|---:|---:|
+| Avvio a freddo | 0,25 s (`am start -W`, TotalTime 246 ms) | — |
+| Home a riposo | CPU ~1,8% (10 s) | ~268 MB |
+| Ricerca semantica `auto` (10 documenti di prova, 2 risultati) | ~6,5 s; CPU media ~133% multi-core, incluso il caricamento del modello | ~685 MB |
+| Registrazione nota audio di 6 s | CPU ~7%; nota salvata in ~1 s | ~700 MB, modelli in cache |
+| Trascrizione tinyASR di una nota audio di 8 s | ~1,2 s caricamento + ~1,2 s trascrizione (28 caratteri), 6 thread; totale ~2,4 s | — |
 
-**Perché la licenza è GPL-3.0-or-later?**\
-Per compatibilità con tinyASR (GPL-3.0-or-later). I sorgenti dell'opera derivata devono restare disponibili con la stessa licenza.
+PSS comprende i modelli residenti in memoria; risultati e consumi possono variare in base al dispositivo e allo stato della cache.
 
-**Quanto sono precise dettatura e ricerca?**\
-Sono modelli locali leggeri: possono sbagliare alcune parole o non riconoscere contenuti molto diversi dal linguaggio naturale; la ricerca è in miglioramento continuo. L'indicizzazione si ferma a 800 file per volta.
+<details>
+<summary>Metodo di misurazione</summary>
 
----
+Avvio misurato con `am start -W`; CPU letta da `/proc/<pid>/stat`, memoria da `dumpsys meminfo` e tempi delle operazioni dai log dell’app. I valori sono una fotografia di queste prove, non un benchmark controllato.
 
-## Build dal sorgente
+</details>
 
-Prerequisiti:
+## Dettagli tecnici
 
-- JDK 21
-- Android SDK: platform 35, build-tools 35.0.0, NDK 27.2.12479018
-- Rust con target Android (`arm64-v8a`, `x86_64`) e `cargo-ndk`
-- CMake 3.x (pacchetto di sistema o portable in `target/cmake/*/bin/cmake`, rilevato dallo script)
+<details>
+<summary>Architettura e compilazione</summary>
+
+H2O Launcher è un’app Android nativa con interfaccia Rust (`eframe`/`egui`), `NativeActivity` e un bridge JNI in Kotlin per le API di sistema.
+
+Per installare la release **v1.1**, scarica l’APK universale `h2o-launcher-1.1-universal.apk` dalla [pagina GitHub Releases](https://github.com/reverseloop-dev/H2Olauncher/releases/tag/v1.1). Con ADB:
+
+```bash
+adb install -r h2o-launcher-1.1-universal.apk
+```
+
+Per impostarlo come launcher: **Impostazioni Android → App → App predefinite → Home → H2O Launcher**. Il percorso può variare in base al produttore.
+
+Per compilare dal sorgente servono JDK 21, Android SDK (platform 35 e build-tools 35.0.0), NDK 27.2.12479018, Rust con target Android `arm64-v8a` e `x86_64`, `cargo-ndk` e CMake 3.x.
 
 ```bash
 export H2O_STORE_PASSWORD='...'
 export ANDROID_HOME=$HOME/android-sdk
 export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
 ./scripts/build-android.sh
-# -> dist/h2o-launcher-1.0-universal.apk
+# -> dist/h2o-launcher-1.1-universal.apk
 ```
 
-Per whisper-rs lo script esporta `WHISPER_DONT_GENERATE_BINDINGS=1` e usa un wrapper CMake toolchain Android per ABI (`ANDROID_ABI`, `ANDROID_PLATFORM=android-26`). La password del keystore non è nel progetto: variabili opzionali `H2O_KEYSTORE`, `H2O_KEY_ALIAS`, `H2O_KEY_PASSWORD`.
+Lo script configura la compilazione Android di whisper-rs. La password del keystore non è inclusa nel progetto; sono disponibili le variabili opzionali `H2O_KEYSTORE`, `H2O_KEY_ALIAS` e `H2O_KEY_PASSWORD`.
 
----
+</details>
 
-## Changelog
+<details>
+<summary>Modelli, librerie e licenze di terze parti</summary>
 
-Tutti i cambiamenti, i miglioramenti e i bug corretti della prima versione pubblica sono in **[CHANGELOG.md](CHANGELOG.md)**.
+- Ricerca semantica: [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small), disponibile anche tramite [Xenova](https://huggingface.co/Xenova/multilingual-e5-small), e [fastembed-rs](https://github.com/Anush008/fastembed-rs).
+- Ricerca visiva e OCR: [ML Kit Image Labeling](https://developers.google.com/ml-kit/vision/image-labeling/android) e [ML Kit Text Recognition](https://developers.google.com/ml-kit/vision/text-recognition/v2/android).
+- tinyASR: modello Telegram multilingue italiano, inglese, spagnolo e portoghese; [GitHub](https://github.com/dkaraush/tinyasr), [Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR), [benchmark del modello](https://dkaraush.github.io/tinyasr/benchmark.html). Licenza GPL-3.0-or-later.
+- Whisper locale: [Whisper](https://github.com/openai/whisper), [whisper.cpp](https://github.com/ggml-org/whisper.cpp) e [modelli ggml](https://huggingface.co/ggerganov/whisper.cpp). H2O usa `ggml-base-q5_1.bin` (MIT), scaricato con verifica SHA-256; il primo download richiede una connessione.
+- Altre attribuzioni e licenze sono elencate in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
----
+</details>
 
-## Licenza e crediti
+<details>
+<summary>Permessi e privacy</summary>
 
-H2O Launcher è distribuito secondo **GNU General Public License v3.0 o successiva** (GPL-3.0-or-later), per compatibilità con tinyASR (GPL-3.0-or-later). Testo in [LICENSE](LICENSE); attribuzioni in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). I sorgenti dell'opera derivata devono restare disponibili con la stessa licenza.
+Al primo uso, alcune funzioni richiedono permessi o accessi di sistema: microfono per dettatura e note audio; accesso ai file per scegliere cartelle di ricerca; accesso ai dati di utilizzo per mostrare i nomi delle app in Risorse.
 
-- tinyASR (GPL-3.0-or-later) · Whisper / whisper.cpp (MIT) · fastembed-rs (Apache-2.0) · multilingual-e5-small (MIT) · ML Kit (Google APIs Terms) · OpenDyslexic (SIL OFL 1.1).
-- Sviluppo e design: **reverseloop-dev** — `written by reverseloop-dev`.
-- Bug e idee: [GitHub Issues](https://github.com/reverseloop-dev/H2Olauncher/issues).
+I permessi dichiarati comprendono `QUERY_ALL_PACKAGES` (elenco app), `INTERNET` (download iniziale dei modelli), `RECORD_AUDIO` e `MODIFY_AUDIO_SETTINGS` (audio e mute), `PACKAGE_USAGE_STATS` (app frequenti e nomi in Risorse), `MANAGE_EXTERNAL_STORAGE` (cartelle di ricerca su Android 11+), `READ_EXTERNAL_STORAGE` (fino ad Android 12) e `MANAGE_DEVICE_POLICY_CAMERA`/`MANAGE_DEVICE_POLICY_ACROSS_USERS` (blocco fotocamera con privilegi Device Owner).
+
+Su Android 10 e successivi, un’app normale non può bloccare direttamente la fotocamera di sistema: il pulsante apre il menu Privacy di Android per gestirne l’accesso. Se H2O è configurato come **Device Owner**, può applicare direttamente il blocco.
+
+Foto, documenti, embedding e trascrizioni restano sul dispositivo. Solo il download iniziale del modello di ricerca semantica e, se scegli Whisper, del relativo modello richiede una connessione.
+
+</details>
+
+<details>
+<summary>FAQ tecnica</summary>
+
+**La ricerca funziona offline?**
+Sì, dopo aver scaricato il modello semantico; anche l’analisi visiva, la ricerca e le trascrizioni avvengono sul dispositivo. Il download iniziale dei modelli richiede una connessione.
+
+**Quali cartelle e formati può cercare?**
+DCIM, Pictures, Documents, Download, WhatsApp, Telegram e una cartella scelta con il selettore Android; la cartella interna di H2O è sempre inclusa. Per le cartelle condivise serve l’accesso ai file. L’indicizzazione è limitata a 800 file per volta. Formati: `jpg`, `jpeg`, `png`, `webp`, `pdf`, `txt`, `md`, `eml`, `json`, `csv`, `html`, `htm` e `log`.
+
+**Perché la fotocamera apre il menu Privacy?**
+Su Android 10 o successivo, un’app normale non può disattivare direttamente la fotocamera di sistema. H2O apre il menu Privacy di Android; con i privilegi Device Owner può applicare direttamente il blocco.
+
+**TalkBack è supportato?**
+No. L’interfaccia basata su `eframe` e `NativeActivity` non espone AccessKit su Android. È disponibile il font OpenDyslexic.
+
+**Quanto sono precise ricerca e trascrizione?**
+I modelli possono sbagliare parole o non riconoscere contenuti insoliti; i risultati dipendono anche dai file indicizzati. La ricerca è in evoluzione.
+
+</details>
+
+## Progetto e licenza
+
+È prevista una possibile riscrittura in [Blood](https://github.com/anomalyco/blood) quando il linguaggio sarà maturo e affidabile.
+
+H2O Launcher è distribuito secondo **GNU GPL-3.0-or-later**. Consulta [LICENSE](LICENSE) e [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) per il testo della licenza e le attribuzioni. **Sviluppo e design: reverseloop-dev.**
+
+Il changelog della versione pubblica è in [CHANGELOG.md](CHANGELOG.md).
+
+## Contatti
+
+4lbis@linuxmail.com

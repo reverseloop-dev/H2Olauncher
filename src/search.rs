@@ -419,154 +419,196 @@ impl SearchPage {
         egui::Window::new("Ricerca locale")
             .collapsible(false)
             .resizable(false)
+            .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .default_width((screen.width() * 0.88).min(480.0))
+            .frame(m3_dialog_frame())
+            .default_width((screen.width() * 0.86).min(460.0))
             .show(ctx, |ui| {
                 ui.label(
-                    egui::RichText::new(model_status)
-                        .size(13.0)
-                        .color(crate::theme::fg_alpha(220)),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(format!("Documenti: {items} · blocchi: {chunks}"))
-                        .size(12.0)
-                        .color(crate::theme::fg_alpha(180)),
-                );
-                ui.label(
-                    egui::RichText::new(format!("Cartella documenti: {docs}"))
-                        .size(10.0)
-                        .color(crate::theme::fg_alpha(150)),
-                );
-                ui.label(
-                    egui::RichText::new(format!("Modello: {model_dir}"))
-                        .size(10.0)
-                        .color(crate::theme::fg_alpha(130)),
-                );
-                if busy || !status.is_empty() {
-                    ui.label(
-                        egui::RichText::new(status)
-                            .size(12.0)
-                            .color(crate::theme::fg_alpha(190)),
-                    );
-                }
-                if let Some(message) = &notice {
-                    ui.label(
-                        egui::RichText::new(message)
-                            .size(12.0)
-                            .color(crate::theme::accent()),
-                    );
-                }
-                if let Some(message) = &error {
-                    ui.label(
-                        egui::RichText::new(message)
-                            .size(12.0)
-                            .color(crate::theme::danger()),
-                    );
-                }
-
-                ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new("Cartelle da indicizzare")
-                        .size(13.0)
+                    egui::RichText::new("Ricerca locale")
+                        .size(20.0)
                         .strong()
                         .color(crate::theme::fg()),
                 );
-                if all_files_access {
-                    ui.label(
-                        egui::RichText::new("Accesso file: concesso")
-                            .size(11.0)
-                            .color(crate::theme::success()),
-                    );
-                } else {
-                    ui.label(
-                        egui::RichText::new(
-                            "Per DCIM/Pictures/Documents/Download/WhatsApp/Telegram serve 'Accesso a tutti i file'.",
-                        )
-                        .size(11.0)
-                        .color(crate::theme::warning()),
-                    );
-                    if ui.button("Abilita accesso file").clicked() {
-                        request_access = true;
-                    }
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut sources.dcim, "DCIM (foto)");
-                    ui.checkbox(&mut sources.pictures, "Pictures (immagini)");
-                    ui.checkbox(&mut sources.documents, "Documents (documenti)");
-                    ui.checkbox(&mut sources.downloads, "Download");
-                    ui.checkbox(&mut sources.whatsapp, "WhatsApp (foto e documenti)");
-                    ui.checkbox(&mut sources.telegram, "Telegram (foto e documenti)");
-                });
-
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new("Altra cartella (scelta manuale)")
-                        .size(11.0)
-                        .color(crate::theme::fg_alpha(180)),
-                );
-                if ui
-                    .add_enabled(!busy, egui::Button::new("Scegli cartella…"))
-                    .clicked()
-                {
-                    pick_folder = true;
-                }
-                if sources.custom.is_empty() {
-                    ui.label(
-                        egui::RichText::new("(nessuna)")
-                            .size(11.0)
-                            .color(crate::theme::fg_alpha(150)),
-                    );
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt("search-custom-folders")
-                        .max_height(80.0)
-                        .show(ui, |ui| {
-                            for (index, path) in sources.custom.iter().enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(path)
-                                                .size(11.0)
-                                                .color(crate::theme::fg_alpha(190)),
-                                        )
-                                        .wrap(),
-                                    );
-                                    if ui.small_button("Rimuovi").clicked() {
-                                        remove_custom = Some(index);
-                                    }
-                                });
+                ui.add_space(10.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("search-options-scroll")
+                    .max_height((screen.height() - 110.0).max(200.0))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        m3_panel(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(model_status)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(crate::theme::fg()),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(format!("Documenti: {items} · blocchi: {chunks}"))
+                                    .size(12.0)
+                                    .color(crate::theme::fg_alpha(200)),
+                            );
+                            ui.add_space(2.0);
+                            ui.label(
+                                egui::RichText::new(format!("Cartella documenti: {docs}"))
+                                    .size(10.0)
+                                    .color(crate::theme::fg_alpha(190)),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("Modello: {model_dir}"))
+                                    .size(10.0)
+                                    .color(crate::theme::fg_alpha(190)),
+                            );
+                            if busy || !status.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(status)
+                                        .size(12.0)
+                                        .color(crate::theme::fg_alpha(200)),
+                                );
                             }
                         });
-                }
+                        if let Some(message) = &notice {
+                            ui.add_space(8.0);
+                            m3_banner(ui, message, crate::theme::accent(), 12.0);
+                        }
+                        if let Some(message) = &error {
+                            ui.add_space(8.0);
+                            m3_banner(ui, message, crate::theme::danger(), 12.0);
+                        }
 
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Indicizza ora"))
-                        .clicked()
-                    {
-                        do_index = true;
-                    }
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Svuota indice"))
-                        .clicked()
-                    {
-                        do_clear = true;
-                    }
-                    if ui.button("Chiudi").clicked() {
-                        do_close = true;
-                    }
-                });
-                ui.add_space(6.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new("written by reverseloop-dev")
-                            .italics()
-                            .size(10.0)
-                            .color(crate::theme::fg_alpha(110)),
-                    );
-                });
+                        ui.add_space(12.0);
+                        ui.label(
+                            egui::RichText::new("Cartelle da indicizzare")
+                                .size(14.0)
+                                .strong()
+                                .color(crate::theme::fg()),
+                        );
+                        ui.add_space(6.0);
+                        if all_files_access {
+                            m3_banner(ui, "Accesso file: concesso", crate::theme::success(), 12.0);
+                        } else {
+                            m3_banner(
+                                ui,
+                                "Per DCIM/Pictures/Documents/Download/WhatsApp/Telegram serve 'Accesso a tutti i file'.",
+                                crate::theme::warning(),
+                                12.0,
+                            );
+                            ui.add_space(8.0);
+                            if m3_button(ui, "Abilita accesso file", true, M3Button::Tonal).clicked() {
+                                request_access = true;
+                            }
+                        }
+                        ui.add_space(8.0);
+                        m3_panel(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                ui.checkbox(&mut sources.dcim, "DCIM (foto)");
+                                ui.checkbox(&mut sources.pictures, "Pictures (immagini)");
+                                ui.checkbox(&mut sources.documents, "Documents (documenti)");
+                                ui.checkbox(&mut sources.downloads, "Download");
+                                ui.checkbox(&mut sources.whatsapp, "WhatsApp (foto e documenti)");
+                                ui.checkbox(&mut sources.telegram, "Telegram (foto e documenti)");
+                            });
+                        });
+
+                        ui.add_space(12.0);
+                        ui.label(
+                            egui::RichText::new("Altra cartella (scelta manuale)")
+                                .size(11.0)
+                                .color(crate::theme::fg_alpha(190)),
+                        );
+                        ui.add_space(6.0);
+                        if m3_button(ui, "Scegli cartella…", !busy, M3Button::Tonal).clicked() {
+                            pick_folder = true;
+                        }
+                        ui.add_space(8.0);
+                        if sources.custom.is_empty() {
+                            ui.label(
+                                egui::RichText::new("(nessuna)")
+                                    .size(11.0)
+                                    .color(crate::theme::fg_alpha(190)),
+                            );
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt("search-custom-folders")
+                                .max_height(80.0)
+                                .show(ui, |ui| {
+                                    for (index, path) in sources.custom.iter().enumerate() {
+                                        egui::Frame::new()
+                                            .fill(crate::theme::card())
+                                            .corner_radius(egui::CornerRadius::same(12))
+                                            .inner_margin(egui::Margin::symmetric(10, 8))
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(egui::Align::Center),
+                                                        |ui| {
+                                                            if m3_button_sized(
+                                                                ui,
+                                                                "Rimuovi",
+                                                                true,
+                                                                M3Button::Outlined,
+                                                                30.0,
+                                                                12.0,
+                                                                10.0,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                remove_custom = Some(index);
+                                                            }
+                                                            ui.with_layout(
+                                                                egui::Layout::left_to_right(
+                                                                    egui::Align::Min,
+                                                                ),
+                                                                |ui| {
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            egui::RichText::new(path)
+                                                                                .size(11.0)
+                                                                                .color(crate::theme::fg_alpha(195)),
+                                                                        )
+                                                                        .wrap(),
+                                                                    );
+                                                                },
+                                                            );
+                                                        },
+                                                    );
+                                                });
+                                            });
+                                        ui.add_space(6.0);
+                                    }
+                                });
+                        }
+
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                            if m3_button(ui, "Indicizza ora", !busy, M3Button::Filled).clicked() {
+                                do_index = true;
+                            }
+                            if m3_button(ui, "Svuota indice", !busy, M3Button::Outlined).clicked() {
+                                do_clear = true;
+                            }
+                            if m3_button(ui, "Chiudi", true, M3Button::Text).clicked() {
+                                do_close = true;
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new("written by reverseloop-dev")
+                                    .italics()
+                                    .size(10.0)
+                                    .color(crate::theme::fg_alpha(170)),
+                            );
+                        });
+                        ui.add_space(4.0);
+                    });
             });
 
         if request_access {
@@ -624,45 +666,73 @@ impl SearchPage {
         egui::Window::new("Come funziona la ricerca")
             .collapsible(false)
             .resizable(false)
+            .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .default_width((screen.width() * 0.88).min(480.0))
+            .frame(m3_dialog_frame())
+            .default_width((screen.width() * 0.86).min(460.0))
             .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new("Come funziona la ricerca")
+                        .size(20.0)
+                        .strong()
+                        .color(crate::theme::fg()),
+                );
+                ui.add_space(10.0);
                 let max_height = (screen.height() * 0.56).max(240.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("search-help-scroll")
-                    .max_height(max_height)
-                    .auto_shrink([false, false])
+                egui::Frame::new()
+                    .fill(crate::theme::palette().field)
+                    .corner_radius(egui::CornerRadius::same(16))
+                    .inner_margin(egui::Margin::same(14))
                     .show(ui, |ui| {
-                        let paragraphs = [
-                            "La ricerca di H2O è locale: foto e documenti restano sul dispositivo e non vengono caricati online. Solo il download iniziale del modello semantico richiede connessione.",
-                            "Foto e immagini — modello visivo locale (ML Kit): riconosce oggetti e scene (es. auto, cane, mare) e legge il testo scritto nella foto (OCR). Esempio foto: cerchi «auto» e compare la foto di un'auto anche se non contiene testo; se nella foto c'è un cartello con «officina», la trovi anche cercando «officina».",
-                            "Documenti e testi — modello semantico multilingue (multilingual-e5-small) combinato con ricerca lessicale: capisce il significato, non solo le parole esatte. Esempio documento: cerchi «bolletta luce» e compare una fattura che parla di «energia elettrica» anche se non usa quelle parole; cerchi «farmacia» e trovi la ricevuta della farmacia.",
-                            "Risultati: ordinati per somiglianza (punteggio); le foto mostrano una miniatura, i documenti un estratto.",
-                            "Cartelle: apri l'ingranaggio in Cerca e scegli DCIM, Pictures, Documents, Download, WhatsApp, Telegram oppure «Scegli cartella…» per una cartella personalizzata; poi premi «Indicizza ora». Formati supportati: jpg/jpeg/png/webp, pdf/txt/md/eml/json/csv/html/log.",
-                        ];
-                        for paragraph in paragraphs {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(paragraph)
-                                        .size(12.0)
-                                        .color(crate::theme::fg_alpha(210)),
-                                )
-                                .wrap(),
-                            );
-                            ui.add_space(8.0);
-                        }
+                        ui.set_min_width(ui.available_width());
+                        egui::ScrollArea::vertical()
+                            .id_salt("search-help-scroll")
+                            .max_height(max_height)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                let paragraphs = [
+                                    "La ricerca di H2O è locale: foto e documenti restano sul dispositivo e non vengono caricati online. Solo il download iniziale del modello semantico richiede connessione.",
+                                    "Foto e immagini — modello visivo locale (ML Kit): riconosce oggetti e scene (es. auto, cane, mare) e legge il testo scritto nella foto (OCR). Esempio foto: cerchi «auto» e compare la foto di un'auto anche se non contiene testo; se nella foto c'è un cartello con «officina», la trovi anche cercando «officina».",
+                                    "Documenti e testi — modello semantico multilingue (multilingual-e5-small) combinato con ricerca lessicale: capisce il significato, non solo le parole esatte. Esempio documento: cerchi «bolletta luce» e compare una fattura che parla di «energia elettrica» anche se non usa quelle parole; cerchi «farmacia» e trovi la ricevuta della farmacia.",
+                                    "Risultati: ordinati per somiglianza (punteggio); le foto mostrano una miniatura, i documenti un estratto.",
+                                    "Cartelle: apri l'ingranaggio in Cerca e scegli DCIM, Pictures, Documents, Download, WhatsApp, Telegram oppure «Scegli cartella…» per una cartella personalizzata; poi premi «Indicizza ora». Formati supportati: jpg/jpeg/png/webp, pdf/txt/md/eml/json/csv/html/log.",
+                                ];
+                                for paragraph in paragraphs {
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        let (dot, _) = ui.allocate_exact_size(
+                                            Vec2::new(6.0, 18.0),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().circle_filled(
+                                            egui::Pos2::new(dot.center().x, dot.top() + 6.0),
+                                            2.5,
+                                            crate::theme::accent(),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(paragraph)
+                                                    .size(12.0)
+                                                    .color(crate::theme::fg_alpha(215)),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                    ui.add_space(8.0);
+                                }
+                            });
                     });
-                ui.add_space(6.0);
+                ui.add_space(10.0);
                 ui.vertical_centered(|ui| {
-                    if ui.button("Chiudi").clicked() {
+                    if m3_button(ui, "Chiudi", true, M3Button::Tonal).clicked() {
                         do_close = true;
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     ui.label(
                         egui::RichText::new("written by reverseloop-dev")
                             .italics()
                             .size(10.0)
-                            .color(crate::theme::fg_alpha(110)),
+                            .color(crate::theme::fg_alpha(170)),
                     );
                 });
             });
@@ -697,29 +767,56 @@ impl SearchPage {
         egui::Window::new("Anteprima")
             .collapsible(false)
             .resizable(false)
+            .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .default_width((screen.width() * 0.88).min(480.0))
+            .frame(m3_dialog_frame())
+            .default_width((screen.width() * 0.86).min(460.0))
             .show(ctx, |ui| {
                 ui.label(
-                    egui::RichText::new(&hit.title)
-                        .size(16.0)
+                    egui::RichText::new("Anteprima")
+                        .size(20.0)
                         .strong()
                         .color(crate::theme::fg()),
                 );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        m3_chip(
+                            ui,
+                            &format!("{:.3}", hit.score),
+                            crate::theme::accent_soft(),
+                            crate::theme::on_accent(),
+                            11.0,
+                        );
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&hit.title)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(crate::theme::fg()),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
+                });
+                ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(format!("{} · {:.3}", hit.kind, hit.score))
+                    egui::RichText::new(&hit.kind)
                         .size(11.0)
-                        .color(crate::theme::fg_alpha(170)),
+                        .color(crate::theme::fg_alpha(185)),
                 );
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(&hit.path)
                             .size(11.0)
-                            .color(crate::theme::fg_alpha(140)),
+                            .color(crate::theme::fg_alpha(190)),
                     )
                     .wrap(),
                 );
-                ui.separator();
+                ui.add_space(10.0);
                 let preview_text = if hit.preview.is_empty() {
                     hit.snippet.as_str()
                 } else {
@@ -728,52 +825,60 @@ impl SearchPage {
                 if hit.kind == "image" {
                     let texture = self.preview_large_texture(ctx, &hit.path);
                     if let Some(texture) = &texture {
-                        let avail_width = ui.available_width().max(120.0);
-                        let size = texture.size_vec2();
-                        let scale = (avail_width / size.x.max(1.0))
-                            .min(280.0 / size.y.max(1.0))
-                            .min(1.0);
-                        let draw_size = Vec2::new(
-                            (size.x.max(1.0) * scale).max(1.0),
-                            (size.y.max(1.0) * scale).max(1.0),
-                        );
-                        let (rect, _) =
-                            ui.allocate_exact_size(draw_size, egui::Sense::hover());
-                        ui.painter().rect_filled(
-                            rect,
-                            egui::CornerRadius::same(6),
-                            crate::theme::surface(),
-                        );
-                        ui.painter().image(
-                            texture.id(),
-                            rect,
-                            egui::Rect::from_min_max(
-                                egui::Pos2::ZERO,
-                                egui::Pos2::new(1.0, 1.0),
-                            ),
-                            crate::theme::image_tint(255),
-                        );
-                        ui.painter().rect_stroke(
-                            rect,
-                            egui::CornerRadius::same(6),
-                            egui::Stroke::new(1.0, crate::theme::border()),
-                            egui::StrokeKind::Inside,
-                        );
-                        ui.add_space(6.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("search-preview-image-text")
-                            .max_height(140.0)
-                            .auto_shrink([false, false])
+                        egui::Frame::new()
+                            .fill(crate::theme::palette().field)
+                            .corner_radius(egui::CornerRadius::same(16))
+                            .inner_margin(egui::Margin::same(8))
                             .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(preview_text)
-                                            .size(11.0)
-                                            .color(crate::theme::fg_alpha(210)),
-                                    )
-                                    .wrap(),
+                                ui.set_min_width(ui.available_width());
+                                let avail_width = ui.available_width().max(120.0);
+                                let size = texture.size_vec2();
+                                let scale = (avail_width / size.x.max(1.0))
+                                    .min(280.0 / size.y.max(1.0))
+                                    .min(1.0);
+                                let draw_size = Vec2::new(
+                                    (size.x.max(1.0) * scale).max(1.0),
+                                    (size.y.max(1.0) * scale).max(1.0),
+                                );
+                                let (rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(avail_width, draw_size.y),
+                                    egui::Sense::hover(),
+                                );
+                                let image_rect =
+                                    egui::Rect::from_center_size(rect.center(), draw_size);
+                                ui.painter().rect_filled(
+                                    image_rect,
+                                    egui::CornerRadius::same(12),
+                                    crate::theme::surface(),
+                                );
+                                ui.painter().image(
+                                    texture.id(),
+                                    image_rect,
+                                    egui::Rect::from_min_max(
+                                        egui::Pos2::ZERO,
+                                        egui::Pos2::new(1.0, 1.0),
+                                    ),
+                                    Color32::WHITE,
+                                );
+                                ui.painter().rect_stroke(
+                                    image_rect,
+                                    egui::CornerRadius::same(12),
+                                    egui::Stroke::new(
+                                        1.0,
+                                        crate::theme::with_alpha(crate::theme::border(), 90),
+                                    ),
+                                    egui::StrokeKind::Inside,
                                 );
                             });
+                        ui.add_space(8.0);
+                        m3_text_panel(
+                            ui,
+                            preview_text,
+                            140.0,
+                            "search-preview-image-text",
+                            12.0,
+                            crate::theme::fg_alpha(215),
+                        );
                     } else {
                         ui.label(
                             egui::RichText::new("Anteprima immagine non disponibile")
@@ -782,49 +887,36 @@ impl SearchPage {
                         );
                     }
                 } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt("search-preview-text")
-                        .max_height(280.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(preview_text)
-                                        .size(12.0)
-                                        .color(crate::theme::fg_alpha(215)),
-                                )
-                                .wrap(),
-                            );
-                        });
-                }
-                if let Some(error) = &self.preview_error {
-                    ui.label(
-                        egui::RichText::new(error)
-                            .size(12.0)
-                            .color(crate::theme::danger()),
+                    m3_text_panel(
+                        ui,
+                        preview_text,
+                        280.0,
+                        "search-preview-text",
+                        12.0,
+                        crate::theme::fg_alpha(215),
                     );
                 }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let primary_text = egui::RichText::new("Apri cartella")
-                        .color(crate::theme::on_accent());
-                    if ui
-                        .add(egui::Button::new(primary_text).fill(crate::theme::accent()))
-                        .clicked()
-                    {
+                if let Some(error) = &self.preview_error {
+                    ui.add_space(8.0);
+                    m3_banner(ui, error, crate::theme::danger(), 12.0);
+                }
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    if m3_button(ui, "Apri cartella", true, M3Button::Filled).clicked() {
                         open_folder = true;
                     }
-                    if ui.button("Chiudi").clicked() {
+                    if m3_button(ui, "Chiudi", true, M3Button::Tonal).clicked() {
                         close = true;
                     }
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
                         egui::RichText::new("written by reverseloop-dev")
                             .italics()
                             .size(10.0)
-                            .color(crate::theme::fg_alpha(110)),
+                            .color(crate::theme::fg_alpha(170)),
                     );
                 });
             });
@@ -941,86 +1033,51 @@ impl SearchPage {
                     ui.vertical(|ui| {
                         ui.label(
                             egui::RichText::new("Cerca")
-                                .size(26.0)
+                                .size(28.0)
                                 .strong()
                                 .color(crate::theme::fg()),
                         );
                         ui.label(
                             egui::RichText::new("ricerca locale")
                                 .size(12.0)
-                                .color(crate::theme::fg_alpha(170)),
+                                .color(crate::theme::fg_alpha(190)),
                         );
                     });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let (button, response) = ui.allocate_exact_size(
-                            Vec2::splat(36.0),
-                            if interactive {
-                                egui::Sense::click()
-                            } else {
-                                egui::Sense::hover()
+                        let gear_response = m3_icon_button(
+                            ui,
+                            46.0,
+                            interactive,
+                            "Impostazioni ricerca",
+                            |painter, rect, color| {
+                                paint_gear(
+                                    painter,
+                                    rect.center(),
+                                    9.5,
+                                    color,
+                                    crate::theme::card(),
+                                );
                             },
                         );
-                        ui.painter().rect_filled(
-                            button,
-                            egui::CornerRadius::same(18),
-                            if crate::theme::is_ink() {
-                                crate::theme::card()
-                            } else {
-                                crate::theme::overlay_alpha(95)
-                            },
-                        );
-                        if crate::theme::is_ink() {
-                            ui.painter().rect_stroke(
-                                button,
-                                egui::CornerRadius::same(18),
-                                egui::Stroke::new(1.0, crate::theme::border()),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                        paint_gear(ui.painter(), button.center(), 8.5, crate::theme::fg());
-                        if response.clicked() {
+                        if gear_response.clicked() {
                             open_options = true;
                         }
-                        let (help_button, help_response) = ui.allocate_exact_size(
-                            Vec2::splat(36.0),
-                            if interactive {
-                                egui::Sense::click()
-                            } else {
-                                egui::Sense::hover()
+                        let help_response = m3_icon_button(
+                            ui,
+                            46.0,
+                            interactive,
+                            "Come funziona la ricerca",
+                            |painter, rect, color| {
+                                painter.text(
+                                    rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    "?",
+                                    egui::FontId::proportional(20.0),
+                                    color,
+                                );
                             },
                         );
-                        ui.painter().rect_filled(
-                            help_button,
-                            egui::CornerRadius::same(18),
-                            if crate::theme::is_ink() {
-                                crate::theme::card()
-                            } else {
-                                crate::theme::overlay_alpha(95)
-                            },
-                        );
-                        if crate::theme::is_ink() {
-                            ui.painter().rect_stroke(
-                                help_button,
-                                egui::CornerRadius::same(18),
-                                egui::Stroke::new(1.0, crate::theme::border()),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                        ui.painter().text(
-                            help_button.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "?",
-                            egui::FontId::proportional(19.0),
-                            crate::theme::fg(),
-                        );
-                        help_response.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::Button,
-                                true,
-                                "Come funziona la ricerca",
-                            )
-                        });
                         if help_response.clicked() {
                             open_help = true;
                         }
@@ -1028,11 +1085,58 @@ impl SearchPage {
                 });
 
                 ui.add_space(8.0);
-                let edit = egui::TextEdit::singleline(&mut self.query)
-                    .id(egui::Id::unique("search-input"))
-                    .hint_text("Cerca nei documenti…")
-                    .desired_width(ui.available_width());
-                let response = ui.add_enabled(interactive, edit);
+                let bar_stroke = if self.input_focused {
+                    crate::theme::with_alpha(crate::theme::accent(), 190)
+                } else {
+                    crate::theme::with_alpha(crate::theme::border(), 70)
+                };
+                let (bar_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 56.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(
+                    bar_rect,
+                    egui::CornerRadius::same(28),
+                    crate::theme::palette().field,
+                );
+                ui.painter().rect_stroke(
+                    bar_rect,
+                    egui::CornerRadius::same(28),
+                    egui::Stroke::new(1.0, bar_stroke),
+                    egui::StrokeKind::Inside,
+                );
+                let inner = bar_rect.shrink2(Vec2::new(18.0, 0.0));
+                let response = ui
+                    .scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(inner)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        |ui| {
+                            ui.set_clip_rect(inner);
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            let (icon_rect, _) = ui.allocate_exact_size(
+                                Vec2::splat(20.0),
+                                egui::Sense::hover(),
+                            );
+                            paint_magnifier(
+                                ui.painter(),
+                                icon_rect.center(),
+                                7.0,
+                                crate::theme::fg_alpha(180),
+                            );
+                            let edit = egui::TextEdit::singleline(&mut self.query)
+                                .id(egui::Id::unique("search-input"))
+                                .hint_text("Cerca nei documenti…")
+                                .font(egui::FontId::proportional(16.0))
+                                .margin(egui::Margin::same(0))
+                                .frame(egui::Frame::NONE)
+                                .align(egui::Align2::LEFT_CENTER)
+                                .min_size(Vec2::new(0.0, 26.0))
+                                .desired_width(ui.available_width().max(40.0));
+                            ui.add_enabled(interactive, edit)
+                        },
+                    )
+                    .inner;
                 if response.has_focus() {
                     self.input_focused = true;
                 } else if self.input_focused {
@@ -1044,32 +1148,39 @@ impl SearchPage {
                     submit = true;
                 }
 
-                ui.add_space(6.0);
+                ui.add_space(10.0);
                 let can_query = interactive && !busy;
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(can_query, egui::Button::new("Cerca"))
-                        .clicked()
-                    {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if m3_button(ui, "Cerca", can_query, M3Button::Filled).clicked() {
                         submit = true;
                     }
-                    if ui
-                        .add_enabled(interactive && !busy, egui::Button::new("Indicizza ora"))
+                    if m3_button(ui, "Indicizza ora", interactive && !busy, M3Button::Tonal)
                         .clicked()
                     {
                         start_index = true;
                     }
                 });
 
-                ui.add_space(6.0);
+                ui.add_space(10.0);
                 if !self.status.is_empty() {
-                    ui.label(
-                        egui::RichText::new(&self.status)
-                            .size(12.0)
-                            .color(crate::theme::fg_alpha(190)),
-                    );
+                    egui::Frame::new()
+                        .fill(crate::theme::palette().field)
+                        .corner_radius(egui::CornerRadius::same(14))
+                        .inner_margin(egui::Margin::symmetric(12, 7))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&self.status)
+                                        .size(12.0)
+                                        .color(crate::theme::fg_alpha(205)),
+                                )
+                                .wrap(),
+                            );
+                        });
                 }
                 if self.item_count > 0 || self.chunk_count > 0 {
+                    ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(format!(
                             "{} documenti · {} blocchi · {}",
@@ -1082,69 +1193,85 @@ impl SearchPage {
                             }
                         ))
                         .size(11.0)
-                        .color(crate::theme::fg_alpha(150)),
+                        .color(crate::theme::fg_alpha(165)),
                     );
                 }
                 if let Some(error) = &self.error {
-                    ui.label(
-                        egui::RichText::new(error)
-                            .size(12.0)
-                            .color(crate::theme::danger()),
-                    );
+                    ui.add_space(6.0);
+                    m3_banner(ui, error, crate::theme::danger(), 12.0);
                 }
                 if let Some(model_error) = &self.model_error {
                     if self.error.as_deref() != Some(model_error.as_str()) {
-                        ui.label(
-                            egui::RichText::new(model_error)
-                                .size(11.0)
-                                .color(crate::theme::warning()),
-                        );
+                        ui.add_space(6.0);
+                        m3_banner(ui, model_error, crate::theme::warning(), 11.0);
                     }
                 }
 
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 if self.hits.is_empty() {
                     if !busy && !self.status.is_empty() && self.error.is_none() {
                         ui.label(
                             egui::RichText::new("Nessun risultato.")
                                 .size(13.0)
-                                .color(crate::theme::fg_alpha(160)),
+                                .color(crate::theme::fg_alpha(170)),
                         );
                     }
                 } else {
                     ui.label(
                         egui::RichText::new("Tocca un risultato per l'anteprima")
                             .size(11.0)
-                            .color(crate::theme::fg_alpha(140)),
+                            .color(crate::theme::fg_alpha(190)),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     let hits = self.hits.clone();
                     let ctx = ui.ctx().clone();
                     let max_height = ui.available_height().max(0.0);
                     let mut clicked_hit: Option<SearchHit> = None;
                     let draw_hit_text = |ui: &mut egui::Ui, hit: &SearchHit| {
                         ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(&hit.title)
-                                    .size(15.0)
-                                    .strong()
-                                    .color(crate::theme::fg()),
-                            );
-                            ui.label(
-                                egui::RichText::new(format!("{:.3}", hit.score))
-                                    .size(12.0)
-                                    .color(crate::theme::accent()),
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    m3_chip(
+                                        ui,
+                                        &format!("{:.3}", hit.score),
+                                        crate::theme::accent_soft(),
+                                        crate::theme::on_accent(),
+                                        11.0,
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Min),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&hit.title)
+                                                        .size(15.0)
+                                                        .strong()
+                                                        .color(crate::theme::fg()),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
+                                },
                             );
                         });
-                        ui.label(
-                            egui::RichText::new(format!("{} · {}", hit.kind, hit.path))
-                                .size(11.0)
-                                .color(crate::theme::fg_alpha(150)),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("{} · {}", hit.kind, hit.path))
+                                    .size(11.0)
+                                    .color(crate::theme::fg_alpha(165)),
+                            )
+                            .truncate(),
                         );
-                        ui.label(
-                            egui::RichText::new(&hit.snippet)
-                                .size(12.0)
-                                .color(crate::theme::fg_alpha(215)),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&hit.snippet)
+                                    .size(12.0)
+                                    .color(crate::theme::fg_alpha(210)),
+                            )
+                            .wrap(),
                         );
                     };
                     if max_height > 0.0 {
@@ -1152,67 +1279,99 @@ impl SearchPage {
                             .auto_shrink([false, false])
                             .max_height(max_height)
                             .show(ui, |ui| {
-                                for hit in &hits {
-                                    let scope = ui.scope(|ui| {
-                                        if hit.kind == "image" {
-                                            let texture = self.thumbnail(&ctx, &hit.path);
-                                            ui.horizontal(|ui| {
-                                                if let Some(texture) = &texture {
-                                                    let (cell, _) = ui.allocate_exact_size(
-                                                        Vec2::splat(76.0),
-                                                        egui::Sense::hover(),
-                                                    );
-                                                    ui.painter().rect_filled(
-                                                        cell,
-                                                        egui::CornerRadius::same(8),
-                                                        crate::theme::surface(),
-                                                    );
-                                                    let size = texture.size_vec2();
-                                                    let scale = (74.0 / size.x.max(1.0))
-                                                        .min(74.0 / size.y.max(1.0));
-                                                    let draw_size = Vec2::new(
-                                                        size.x.max(1.0) * scale,
-                                                        size.y.max(1.0) * scale,
-                                                    );
-                                                    let image_rect =
-                                                        egui::Rect::from_center_size(
-                                                            cell.center(),
-                                                            draw_size,
+                                for (index, hit) in hits.iter().enumerate() {
+                                    let frame_out = egui::Frame::new()
+                                        .fill(crate::theme::card())
+                                        .corner_radius(egui::CornerRadius::same(18))
+                                        .inner_margin(egui::Margin::same(12))
+                                        .stroke(egui::Stroke::new(
+                                            1.0,
+                                            crate::theme::with_alpha(crate::theme::border(), 70),
+                                        ))
+                                        .show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
+                                            if hit.kind == "image" {
+                                                let texture = self.thumbnail(&ctx, &hit.path);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                                    if let Some(texture) = &texture {
+                                                        let (cell, _) = ui.allocate_exact_size(
+                                                            Vec2::splat(76.0),
+                                                            egui::Sense::hover(),
                                                         );
-                                                    ui.painter().image(
-                                                        texture.id(),
-                                                        image_rect,
-                                                        egui::Rect::from_min_max(
-                                                            egui::Pos2::ZERO,
-                                                            egui::Pos2::new(1.0, 1.0),
-                                                        ),
-                                                        crate::theme::image_tint(255),
-                                                    );
-                                                    ui.painter().rect_stroke(
-                                                        cell,
-                                                        egui::CornerRadius::same(8),
-                                                        egui::Stroke::new(
-                                                            1.0,
-                                                            crate::theme::border(),
-                                                        ),
-                                                        egui::StrokeKind::Inside,
-                                                    );
-                                                }
-                                                ui.vertical(|ui| draw_hit_text(ui, hit));
-                                            });
-                                        } else {
-                                            draw_hit_text(ui, hit);
-                                        }
-                                    });
-                                    let response = scope
-                                        .response
-                                        .interact(egui::Sense::click())
+                                                        ui.painter().rect_filled(
+                                                            cell,
+                                                            egui::CornerRadius::same(14),
+                                                            crate::theme::palette().field,
+                                                        );
+                                                        let size = texture.size_vec2();
+                                                        let scale = (72.0 / size.x.max(1.0))
+                                                            .min(72.0 / size.y.max(1.0));
+                                                        let draw_size = Vec2::new(
+                                                            size.x.max(1.0) * scale,
+                                                            size.y.max(1.0) * scale,
+                                                        );
+                                                        let image_rect =
+                                                            egui::Rect::from_center_size(
+                                                                cell.center(),
+                                                                draw_size,
+                                                            );
+                                                        ui.painter().image(
+                                                            texture.id(),
+                                                            image_rect,
+                                                            egui::Rect::from_min_max(
+                                                                egui::Pos2::ZERO,
+                                                                egui::Pos2::new(1.0, 1.0),
+                                                            ),
+                                                            Color32::WHITE,
+                                                        );
+                                                        ui.painter().rect_stroke(
+                                                            cell,
+                                                            egui::CornerRadius::same(14),
+                                                            egui::Stroke::new(
+                                                                1.0,
+                                                                crate::theme::with_alpha(
+                                                                    crate::theme::border(),
+                                                                    110,
+                                                                ),
+                                                            ),
+                                                            egui::StrokeKind::Inside,
+                                                        );
+                                                    }
+                                                    ui.vertical(|ui| {
+                                                        ui.set_min_width(ui.available_width());
+                                                        draw_hit_text(ui, hit);
+                                                    });
+                                                });
+                                            } else {
+                                                draw_hit_text(ui, hit);
+                                            }
+                                        });
+                                    let response = ui
+                                        .interact(
+                                            frame_out.response.rect,
+                                            ui.scope_id().with(("search-hit", index)),
+                                            egui::Sense::click(),
+                                        )
                                         .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if response.hovered() {
+                                        ui.painter().rect_filled(
+                                            frame_out.response.rect,
+                                            egui::CornerRadius::same(18),
+                                            crate::theme::with_alpha(
+                                                crate::theme::fg(),
+                                                if response.is_pointer_button_down_on() {
+                                                    24
+                                                } else {
+                                                    12
+                                                },
+                                            ),
+                                        );
+                                    }
                                     if response.clicked() {
                                         clicked_hit = Some(hit.clone());
                                     }
-                                    ui.add_space(8.0);
-                                    ui.separator();
+                                    ui.add_space(10.0);
                                 }
                             });
                     }
@@ -2483,7 +2642,246 @@ fn load_index(path: &Path) -> Result<Option<SearchIndex>, String> {
     }
 }
 
-fn paint_gear(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+#[derive(Clone, Copy, PartialEq)]
+enum M3Button {
+    Filled,
+    Tonal,
+    Outlined,
+    Text,
+}
+
+fn m3_button(ui: &mut egui::Ui, label: &str, enabled: bool, kind: M3Button) -> egui::Response {
+    m3_button_sized(ui, label, enabled, kind, 40.0, 14.0, 18.0)
+}
+
+fn m3_button_sized(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+    kind: M3Button,
+    height: f32,
+    font_size: f32,
+    pad_x: f32,
+) -> egui::Response {
+    let text_color = match kind {
+        M3Button::Filled if enabled => crate::theme::on_accent(),
+        M3Button::Filled => crate::theme::with_alpha(crate::theme::on_accent(), 120),
+        _ if enabled => crate::theme::fg(),
+        _ => crate::theme::fg_alpha(110),
+    };
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::proportional(font_size),
+        text_color,
+    );
+    let desired = Vec2::new(galley.size().x + pad_x * 2.0, height);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(desired, sense);
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    if ui.is_rect_visible(rect) {
+        let radius = egui::CornerRadius::same((height / 2.0).min(24.0) as u8);
+        let fill = match kind {
+            M3Button::Filled => {
+                if enabled {
+                    crate::theme::accent_soft()
+                } else {
+                    crate::theme::with_alpha(crate::theme::accent_soft(), 90)
+                }
+            }
+            M3Button::Tonal => crate::theme::with_alpha(
+                crate::theme::accent(),
+                if enabled { 34 } else { 14 },
+            ),
+            M3Button::Outlined | M3Button::Text => Color32::TRANSPARENT,
+        };
+        if fill != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, radius, fill);
+        }
+        if kind == M3Button::Outlined {
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                egui::Stroke::new(
+                    1.0,
+                    crate::theme::with_alpha(
+                        crate::theme::border(),
+                        if enabled { 140 } else { 70 },
+                    ),
+                ),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if enabled && response.hovered() {
+            let alpha = if response.is_pointer_button_down_on() {
+                42
+            } else {
+                20
+            };
+            let overlay = match kind {
+                M3Button::Filled => {
+                    crate::theme::with_alpha(crate::theme::on_accent(), alpha)
+                }
+                _ => crate::theme::with_alpha(crate::theme::fg(), alpha),
+            };
+            ui.painter().rect_filled(rect, radius, overlay);
+        }
+        let pos = rect.center() - galley.size() / 2.0;
+        ui.painter().galley(pos, galley, text_color);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    response
+}
+
+fn m3_icon_button(
+    ui: &mut egui::Ui,
+    size: f32,
+    interactive: bool,
+    label: &str,
+    paint: impl FnOnce(&egui::Painter, egui::Rect, Color32),
+) -> egui::Response {
+    let sense = if interactive {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), sense);
+    let response = if interactive {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    let radius = egui::CornerRadius::same((size / 2.0) as u8);
+    if ui.is_rect_visible(rect) {
+        ui.painter()
+            .rect_filled(rect, radius, crate::theme::card());
+        if interactive && response.hovered() {
+            let alpha = if response.is_pointer_button_down_on() {
+                56
+            } else {
+                28
+            };
+            ui.painter().rect_filled(
+                rect,
+                radius,
+                crate::theme::with_alpha(crate::theme::accent(), alpha),
+            );
+        }
+        paint(ui.painter(), rect, crate::theme::fg());
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, interactive, label));
+    response
+}
+
+fn m3_chip(
+    ui: &mut egui::Ui,
+    text: &str,
+    fill: Color32,
+    text_color: Color32,
+    size: f32,
+) {
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(text)
+                    .size(size)
+                    .strong()
+                    .color(text_color),
+            );
+        });
+}
+
+fn m3_panel(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(crate::theme::palette().field)
+        .corner_radius(egui::CornerRadius::same(16))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            add_contents(ui);
+        });
+}
+
+fn m3_banner(ui: &mut egui::Ui, text: &str, color: Color32, size: f32) {
+    egui::Frame::new()
+        .fill(crate::theme::with_alpha(color, 30))
+        .corner_radius(egui::CornerRadius::same(14))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).size(size).color(color)).wrap(),
+            );
+        });
+}
+
+fn m3_text_panel(
+    ui: &mut egui::Ui,
+    text: &str,
+    max_height: f32,
+    id_salt: &str,
+    size: f32,
+    color: Color32,
+) {
+    egui::Frame::new()
+        .fill(crate::theme::palette().field)
+        .corner_radius(egui::CornerRadius::same(16))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            egui::ScrollArea::vertical()
+                .id_salt(id_salt)
+                .max_height(max_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(text).size(size).color(color))
+                            .wrap(),
+                    );
+                });
+        });
+}
+
+fn m3_dialog_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(crate::theme::palette().surface_alt)
+        .corner_radius(egui::CornerRadius::same(28))
+        .inner_margin(egui::Margin::same(16))
+        .stroke(egui::Stroke::new(
+            1.0,
+            crate::theme::with_alpha(crate::theme::border(), 80),
+        ))
+}
+
+fn paint_magnifier(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    let lens_center = center + Vec2::new(-1.0, -1.0);
+    painter.circle_stroke(
+        lens_center,
+        radius * 0.62,
+        egui::Stroke::new(2.0, color),
+    );
+    let handle_start = lens_center + Vec2::new(radius * 0.44, radius * 0.44);
+    let handle_end = lens_center + Vec2::new(radius * 0.95, radius * 0.95);
+    painter.line_segment([handle_start, handle_end], egui::Stroke::new(2.0, color));
+}
+
+fn paint_gear(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    color: Color32,
+    hole: Color32,
+) {
     use std::f32::consts::TAU;
 
     let teeth = 8;
@@ -2504,7 +2902,7 @@ fn paint_gear(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32
         ));
     }
     painter.circle_filled(center, radius * 0.62, color);
-    painter.circle_filled(center, radius * 0.28, crate::theme::palette().surface);
+    painter.circle_filled(center, radius * 0.28, hole);
 }
 
 use egui::{Color32, Pos2, Vec2};
