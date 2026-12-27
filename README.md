@@ -16,17 +16,14 @@ La versione **1.1** include temi, note con dettatura e trascrizione, e ricerca s
 
 Scegli tra Default, Rosso, Blu, Verde e Ink Paper. I temi a colori coordinano quadrante e data; Ink Paper usa carta, inchiostro e una scala di grigi. La Home ospita fino a 8 preferiti. Il selettore circolare in basso consente di passare tra le sei pagine con un tocco o uno swipe.
 
-<p align="center"><img src="docs/screenshots/themes.png" width="720" alt="I cinque temi di H2O Launcher: Default, Rosso, Blu, Verde e Ink Paper"></p>
-<p align="center"><em>Temi coordinati, dal colore alla modalità carta e inchiostro.</em></p>
-
 <p align="center">
-  <img src="docs/screenshots/home-default.png" width="240" alt="Home Default con sfondo Mare">
-  <img src="docs/screenshots/home-red.png" width="180" alt="Home con tema Rosso">
-  <img src="docs/screenshots/home-blue.png" width="180" alt="Home con tema Blu">
-  <img src="docs/screenshots/home-green.png" width="180" alt="Home con tema Verde">
-  <img src="docs/screenshots/home-ink.png" width="240" alt="Home con tema Ink Paper">
+  <img src="docs/screenshots/home-default.webp" width="160" alt="Home Default con sfondo Mare">
+  <img src="docs/screenshots/home-red.webp" width="160" alt="Home con tema Rosso">
+  <img src="docs/screenshots/home-blue.webp" width="160" alt="Home con tema Blu">
+  <img src="docs/screenshots/home-green.webp" width="160" alt="Home con tema Verde">
+  <img src="docs/screenshots/home-ink.webp" width="160" alt="Home con tema Ink Paper">
 </p>
-<p align="center"><em>Home nei cinque temi. Gli sfondi ridisegnati mostrano in trasparenza il watermark <code>reverseloop-dev</code>.</em></p>
+<p align="center"><em>Home nei cinque temi: Default, Rosso, Blu, Verde e Ink Paper. I temi a colori coordinano quadrante e data; gli sfondi ridisegnati mostrano in trasparenza il watermark <code>reverseloop-dev</code>.</em></p>
 
 La pagina **Risorse** visualizza CPU, RAM, spazio, batteria e traffico di rete con grafici. La pagina **Cartelle** organizza le app per lettera; le cartelle-lettera si aprono e si richiudono con un conto alla rovescia.
 
@@ -46,36 +43,36 @@ La pagina Note combina appunti rapidi e registrazioni. Puoi scegliere l’ordine
 - **dettatura e trascrizione** tinyASR (offline, predefinito, con anteprima live durante la dettatura) o Whisper locale (per termini medici, tecnici, astronomici e vocabolario specialistico).
 
 <p align="center">
-  <img src="docs/screenshots/notes-postit.png" width="300" alt="Quattro post-it colorati con testi diversi">
-  <img src="docs/screenshots/notes-audio.png" width="300" alt="Note audio colorate con icona tavolozza e anteprima dei post-it">
-  <img src="docs/screenshots/audio-colors.png" width="300" alt="Dialogo Colore nota audio con i sei colori disponibili">
+  <img src="docs/screenshots/notes-postit.webp" width="240" alt="Quattro post-it colorati con testi diversi">
+  <img src="docs/screenshots/notes-audio.webp" width="240" alt="Note audio colorate con icona tavolozza e anteprima dei post-it">
+  <img src="docs/screenshots/audio-colors.webp" width="240" alt="Dialogo Colore nota audio con i sei colori disponibili">
 </p>
 <p align="center"><em>A sinistra: quattro post-it colorati, ognuno con un testo diverso. Al centro: note audio colorate con l’icona tavolozza. A destra: la tavolozza completa con i 6 colori per le note audio.</em></p>
 
 <p align="center">
-  <img src="docs/screenshots/note-editor.png" width="300" alt="Editor del post-it con scelta colore e dettatura">
-  <img src="docs/screenshots/settings-notes.png" width="300" alt="Impostazioni Note con descrizioni di tinyASR, Whisper e ordine delle sezioni">
+  <img src="docs/screenshots/note-editor.webp" width="260" alt="Editor del post-it con scelta colore e dettatura">
+  <img src="docs/screenshots/settings-notes.webp" width="260" alt="Impostazioni Note con descrizioni di tinyASR, Whisper e ordine delle sezioni">
 </p>
 <p align="center"><em>Editor del post-it e menu delle impostazioni Note con le descrizioni delle opzioni di dettatura, trascrizione e ordine sezioni.</em></p>
 
-<p align="center"><img src="docs/screenshots/postit.gif" width="240" alt="Creazione di un post-it colorato; GIF animata in loop"></p>
-<p align="center"><em>Creazione di un post-it colorato (GIF animata in loop).</em></p>
-
-<p align="center"><img src="docs/screenshots/audio.gif" width="240" alt="Creazione di una nota audio; GIF animata in loop"></p>
-<p align="center"><em>Registrazione di una nota audio (GIF animata in loop).</em></p>
-
-<p align="center"><img src="docs/screenshots/trascrizione.gif" width="240" alt="Trascrizione di una nota audio in un post-it; GIF animata in loop"></p>
-<p align="center"><em>Trascrizione di una nota audio in un post-it (GIF animata in loop).</em></p>
+<p align="center">
+  <img src="docs/screenshots/postit.gif" width="220" alt="Creazione di un post-it colorato; GIF animata in loop">
+  <img src="docs/screenshots/audio.gif" width="220" alt="Creazione di una nota audio; GIF animata in loop">
+  <img src="docs/screenshots/trascrizione.gif" width="220" alt="Trascrizione di una nota audio in un post-it; GIF animata in loop">
+</p>
+<p align="center"><em>Creazione di un post-it, registrazione di una nota audio e trascrizione in un post-it (GIF animate in loop).</em></p>
 
 ## Impostazioni
 
 Le impostazioni sono organizzate in **schede per pagina** e mostrano descrizioni accanto alle opzioni. Dalla Home trovi le scelte generali, tema, preferiti, orologio, sfondo e accessibilità; le pagine Note e Cerca hanno opzioni dedicate. Nell’intestazione, **?** apre la guida e **X** chiude il pannello; in fondo compare la firma `written by reverseloop-dev`.
 
 <p align="center">
-  <img src="docs/screenshots/settings-main.png" width="240" alt="Impostazioni principali con opzioni e descrizioni">
-  <img src="docs/screenshots/settings-theme.png" width="240" alt="Impostazioni per la scelta del tema">
-  <img src="docs/screenshots/settings-background.png" width="240" alt="Impostazioni per la scelta dello sfondo e dell’opacità">
-  <img src="docs/screenshots/info.png" width="240" alt="Finestra Informazioni su H2O con funzioni principali e contatti">
+  <img src="docs/screenshots/settings-main.webp" width="280" alt="Impostazioni principali con opzioni e descrizioni">
+  <img src="docs/screenshots/settings-theme.webp" width="280" alt="Impostazioni per la scelta del tema">
+</p>
+<p align="center">
+  <img src="docs/screenshots/settings-background.webp" width="280" alt="Impostazioni per la scelta dello sfondo e dell’opacità">
+  <img src="docs/screenshots/info.webp" width="280" alt="Finestra Informazioni su H2O con funzioni principali e contatti">
 </p>
 <p align="center"><em>Impostazioni principali, tema, sfondo e finestra Informazioni; ogni schermata spiega le opzioni disponibili. Il menu Note con le descrizioni è mostrato nella sezione precedente.</em></p>
 
@@ -88,14 +85,14 @@ Per esempio, la query **`auto`** restituisce due risultati distinti: **`foto_1`*
 I risultati mostrano una miniatura o un estratto; toccandoli si apre l’anteprima, da cui puoi usare **Apri cartella**. In Cerca puoi selezionare le cartelle da indicizzare e consultare la guida **?**.
 
 <p align="center">
-  <img src="docs/screenshots/search-results.png" width="300" alt="Risultati della ricerca auto: foto_1 dell’auto rossa e sms_export sul bollo">
-  <img src="docs/screenshots/search-preview.png" width="300" alt="Anteprima di un risultato fotografico con pulsante Apri cartella">
+  <img src="docs/screenshots/search-results.webp" width="280" alt="Risultati della ricerca auto: foto_1 dell’auto rossa e sms_export sul bollo">
+  <img src="docs/screenshots/search-preview.webp" width="280" alt="Anteprima di un risultato fotografico con pulsante Apri cartella">
 </p>
 <p align="center"><em>Risultati distinti per immagini e testi, con anteprima e accesso alla cartella.</em></p>
 
 <p align="center">
-  <img src="docs/screenshots/search-options.png" width="300" alt="Opzioni di ricerca con selezione delle cartelle">
-  <img src="docs/screenshots/search-help.png" width="300" alt="Guida integrata che spiega come funziona la ricerca">
+  <img src="docs/screenshots/search-options.webp" width="280" alt="Opzioni di ricerca con selezione delle cartelle">
+  <img src="docs/screenshots/search-help.webp" width="280" alt="Guida integrata che spiega come funziona la ricerca">
 </p>
 <p align="center"><em>Scelta delle cartelle e guida integrata alla ricerca.</em></p>
 
