@@ -1,0 +1,2510 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use eframe::egui;
+use fastembed::{
+    InitOptionsUserDefined, Pooling, QuantizationMode, TextEmbedding, TokenizerFiles,
+    UserDefinedEmbeddingModel,
+};
+use serde::{Deserialize, Serialize};
+
+const MODEL_FILES: [&str; 5] = [
+    "model_quantized.onnx",
+    "tokenizer.json",
+    "config.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+];
+const DOC_EXTENSIONS: [&str; 13] = [
+    "pdf", "txt", "md", "eml", "json", "csv", "html", "htm", "log", "jpg", "jpeg", "png",
+    "webp",
+];
+const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_CHUNKS_PER_FILE: usize = 40;
+const MAX_TOTAL_CHUNKS: usize = 5000;
+const MAX_FILES: usize = 800;
+const CHUNK_CHARS: usize = 700;
+const CHUNK_OVERLAP: usize = 100;
+const MAX_HITS: usize = 20;
+
+#[derive(Clone, Debug)]
+pub struct SearchHit {
+    pub title: String,
+    pub score: f32,
+    pub path: String,
+    pub kind: String,
+    pub snippet: String,
+    pub preview: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(default)]
+struct SearchSources {
+    dcim: bool,
+    pictures: bool,
+    documents: bool,
+    downloads: bool,
+    whatsapp: bool,
+    telegram: bool,
+    custom: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct SearchIndex {
+    items: Vec<IndexItem>,
+    chunks: Vec<IndexChunk>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct IndexItem {
+    path: String,
+    title: String,
+    kind: String,
+    mtime: u64,
+    size: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct IndexChunk {
+    item: usize,
+    text: String,
+    vector: Vec<f32>,
+}
+
+enum Job {
+    Index { roots: Vec<PathBuf> },
+    Query(String),
+    Clear,
+}
+
+enum SearchMsg {
+    Progress {
+        current: usize,
+        total: usize,
+        chunks: usize,
+    },
+    ModelState {
+        ready: bool,
+        error: Option<String>,
+    },
+    IndexDone {
+        items: usize,
+        chunks: usize,
+        elapsed_ms: u64,
+        error: Option<String>,
+    },
+    Cleared {
+        error: Option<String>,
+    },
+    Results {
+        hits: Vec<SearchHit>,
+        elapsed_ms: u64,
+        semantic: bool,
+        error: Option<String>,
+    },
+}
+
+pub struct SearchPage {
+    query: String,
+    docs_dir: PathBuf,
+    model_dir: PathBuf,
+    worker_tx: Sender<Job>,
+    worker_rx: Receiver<SearchMsg>,
+    busy: bool,
+    status: String,
+    error: Option<String>,
+    hits: Vec<SearchHit>,
+    thumbnails: HashMap<String, Option<egui::TextureHandle>>,
+    item_count: usize,
+    chunk_count: usize,
+    semantic: bool,
+    options_open: bool,
+    help_open: bool,
+    sources: SearchSources,
+    sources_path: PathBuf,
+    storage_root: PathBuf,
+    all_files_access: bool,
+    last_access_check: Option<Instant>,
+    folder_pick_pending: bool,
+    options_notice: Option<String>,
+    preview_hit: Option<SearchHit>,
+    preview_texture: Option<(String, egui::TextureHandle)>,
+    preview_error: Option<String>,
+    input_focused: bool,
+    keyboard_height: f32,
+    model_ready: Option<bool>,
+    model_error: Option<String>,
+    ctx: Option<egui::Context>,
+}
+
+impl SearchPage {
+    pub fn new(internal_dir: PathBuf, external_dir: Option<PathBuf>) -> Self {
+        let external = external_dir
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| internal_dir.clone());
+        let model_dir = external.join("search").join("model");
+        let docs_dir = external.join("search").join("docs");
+        let index_path = internal_dir.join("search_index.bin");
+        let sources_path = internal_dir.join("search_sources.json");
+        let _ = fs::create_dir_all(&docs_dir);
+        let _ = fs::create_dir_all(&internal_dir);
+        let sources = match fs::read(&sources_path) {
+            Ok(bytes) => match serde_json::from_slice::<SearchSources>(&bytes) {
+                Ok(sources) => sources,
+                Err(error) => {
+                    log::warn!("search sources non validi: {error}");
+                    SearchSources::default()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                SearchSources::default()
+            }
+            Err(error) => {
+                log::warn!("search sources non letti: {error}");
+                SearchSources::default()
+            }
+        };
+        let storage_root = crate::bridge::storage_root()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/storage/emulated/0"));
+        let all_files_access = crate::bridge::has_all_files_access();
+
+        let (job_tx, job_rx) = mpsc::channel();
+        let (msg_tx, msg_rx) = mpsc::channel();
+        let worker = Worker {
+            jobs: job_rx,
+            tx: msg_tx,
+            docs_dir: docs_dir.clone(),
+            model_dir: model_dir.clone(),
+            index_path: index_path.clone(),
+            model: None,
+            model_error: None,
+            index: None,
+        };
+        let mut status = String::new();
+        if let Err(error) = thread::Builder::new()
+            .name("search-worker".to_string())
+            .spawn(move || worker.run())
+        {
+            log::warn!("search worker non avviato: {error}");
+            status = format!("Worker ricerca non attivo: {error}");
+        }
+
+        Self {
+            query: String::new(),
+            docs_dir,
+            model_dir,
+            worker_tx: job_tx,
+            worker_rx: msg_rx,
+            busy: false,
+            status,
+            error: None,
+            hits: Vec::new(),
+            thumbnails: HashMap::new(),
+            item_count: 0,
+            chunk_count: 0,
+            semantic: false,
+            options_open: false,
+            help_open: false,
+            sources,
+            sources_path,
+            storage_root,
+            all_files_access,
+            last_access_check: None,
+            folder_pick_pending: false,
+            options_notice: None,
+            preview_hit: None,
+            preview_texture: None,
+            preview_error: None,
+            input_focused: false,
+            keyboard_height: 0.0,
+            model_ready: None,
+            model_error: None,
+            ctx: None,
+        }
+    }
+
+    pub fn keyboard_active(&self) -> bool {
+        self.input_focused
+    }
+
+    pub fn logic(&mut self, ctx: &egui::Context) {
+        self.ctx = Some(ctx.clone());
+        loop {
+            match self.worker_rx.try_recv() {
+                Ok(message) => self.handle_message(message),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if self.busy {
+                        self.busy = false;
+                        self.status = "Worker ricerca non attivo".to_string();
+                    }
+                    break;
+                }
+            }
+        }
+        if self.folder_pick_pending {
+            ctx.request_repaint_after(Duration::from_millis(200));
+            if let Some(path) = crate::bridge::take_picked_search_folder() {
+                self.folder_pick_pending = false;
+                if path.is_empty() {
+                    self.options_notice = Some("Nessuna cartella selezionata".to_string());
+                } else if self.sources.custom.contains(&path) {
+                    self.options_notice = Some("Cartella già presente".to_string());
+                } else {
+                    self.sources.custom.push(path.clone());
+                    self.save_sources();
+                    self.options_notice = Some(format!("Cartella aggiunta: {path}"));
+                }
+                ctx.request_repaint();
+            }
+        }
+        if self.options_open {
+            let now = Instant::now();
+            let refresh = self
+                .last_access_check
+                .map(|last| now.duration_since(last) >= Duration::from_millis(400))
+                .unwrap_or(true);
+            if refresh {
+                self.all_files_access = crate::bridge::has_all_files_access();
+                self.last_access_check = Some(now);
+            }
+            ctx.request_repaint_after(Duration::from_millis(400));
+        }
+        if self.busy {
+            ctx.request_repaint();
+        }
+    }
+
+    fn save_sources(&self) {
+        if let Some(parent) = self.sources_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let result = serde_json::to_string_pretty(&self.sources)
+            .map_err(|error| error.to_string())
+            .and_then(|json| {
+                fs::write(&self.sources_path, json)
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = result {
+            log::warn!("search sources non salvati: {error}");
+        }
+    }
+
+    fn any_extra_selected(&self) -> bool {
+        self.sources.dcim
+            || self.sources.pictures
+            || self.sources.documents
+            || self.sources.downloads
+            || self.sources.whatsapp
+            || self.sources.telegram
+            || !self.sources.custom.is_empty()
+    }
+
+    fn external_roots(&self) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        let mut seen = HashSet::new();
+        let base = &self.storage_root;
+        if self.sources.dcim {
+            push_existing_root(&mut roots, &mut seen, base.join("DCIM"));
+        }
+        if self.sources.pictures {
+            push_existing_root(&mut roots, &mut seen, base.join("Pictures"));
+        }
+        if self.sources.documents {
+            push_existing_root(&mut roots, &mut seen, base.join("Documents"));
+        }
+        if self.sources.downloads {
+            push_existing_root(&mut roots, &mut seen, base.join("Download"));
+            push_existing_root(&mut roots, &mut seen, base.join("Downloads"));
+        }
+        if self.sources.whatsapp {
+            push_existing_root(
+                &mut roots,
+                &mut seen,
+                base.join("Android/media/com.whatsapp/WhatsApp"),
+            );
+            push_existing_root(&mut roots, &mut seen, base.join("WhatsApp"));
+            push_existing_root(
+                &mut roots,
+                &mut seen,
+                base.join("Android/media/com.whatsapp.w4b/WhatsApp"),
+            );
+        }
+        if self.sources.telegram {
+            push_existing_root(&mut roots, &mut seen, base.join("Telegram"));
+            push_existing_root(
+                &mut roots,
+                &mut seen,
+                base.join("Android/media/org.telegram.messenger/Telegram"),
+            );
+        }
+        for custom in &self.sources.custom {
+            if custom.is_empty() {
+                continue;
+            }
+            let path = PathBuf::from(custom);
+            push_existing_root(&mut roots, &mut seen, path);
+        }
+        roots
+    }
+
+    pub fn draw_options(&mut self, ctx: &egui::Context) {
+        self.ctx = Some(ctx.clone());
+        if !self.options_open && !self.help_open && self.preview_hit.is_none() {
+            return;
+        }
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.options_open = false;
+            self.help_open = false;
+            self.preview_hit = None;
+            self.preview_texture = None;
+            self.preview_error = None;
+            return;
+        }
+        if self.options_open && self.help_open {
+            self.options_open = false;
+        }
+        let screen = ctx.content_rect();
+        if self.options_open {
+            self.draw_options_window(ctx, screen);
+        }
+        if self.help_open {
+            self.draw_help_window(ctx, screen);
+        }
+        if self.preview_hit.is_some() {
+            self.draw_preview_window(ctx, screen);
+        }
+    }
+
+    fn draw_options_window(&mut self, ctx: &egui::Context, screen: egui::Rect) {
+        let docs = self.docs_dir.to_string_lossy().to_string();
+        let model_dir = self.model_dir.to_string_lossy().to_string();
+        let model_status = self.model_status_text();
+        let items = self.item_count;
+        let chunks = self.chunk_count;
+        let busy = self.busy;
+        let all_files_access = self.all_files_access;
+        let notice = self.options_notice.clone();
+        let error = self.error.clone();
+        let status = self.status.clone();
+        let mut sources = self.sources.clone();
+        let mut do_index = false;
+        let mut do_clear = false;
+        let mut do_close = false;
+        let mut pick_folder = false;
+        let mut remove_custom: Option<usize> = None;
+        let mut request_access = false;
+
+        egui::Area::new(egui::Id::new("search-options-block"))
+            .order(egui::Order::Middle)
+            .fixed_pos(egui::Pos2::ZERO)
+            .show(ctx, |ui| {
+                ui.painter().rect_filled(
+                    screen,
+                    egui::CornerRadius::ZERO,
+                    crate::theme::overlay_alpha(150),
+                );
+                let _ = ui.interact(
+                    screen,
+                    egui::Id::new("search-options-block"),
+                    egui::Sense::click(),
+                );
+            });
+
+        egui::Window::new("Ricerca locale")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_width((screen.width() * 0.88).min(480.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(model_status)
+                        .size(13.0)
+                        .color(crate::theme::fg_alpha(220)),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!("Documenti: {items} · blocchi: {chunks}"))
+                        .size(12.0)
+                        .color(crate::theme::fg_alpha(180)),
+                );
+                ui.label(
+                    egui::RichText::new(format!("Cartella documenti: {docs}"))
+                        .size(10.0)
+                        .color(crate::theme::fg_alpha(150)),
+                );
+                ui.label(
+                    egui::RichText::new(format!("Modello: {model_dir}"))
+                        .size(10.0)
+                        .color(crate::theme::fg_alpha(130)),
+                );
+                if busy || !status.is_empty() {
+                    ui.label(
+                        egui::RichText::new(status)
+                            .size(12.0)
+                            .color(crate::theme::fg_alpha(190)),
+                    );
+                }
+                if let Some(message) = &notice {
+                    ui.label(
+                        egui::RichText::new(message)
+                            .size(12.0)
+                            .color(crate::theme::accent()),
+                    );
+                }
+                if let Some(message) = &error {
+                    ui.label(
+                        egui::RichText::new(message)
+                            .size(12.0)
+                            .color(crate::theme::danger()),
+                    );
+                }
+
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new("Cartelle da indicizzare")
+                        .size(13.0)
+                        .strong()
+                        .color(crate::theme::fg()),
+                );
+                if all_files_access {
+                    ui.label(
+                        egui::RichText::new("Accesso file: concesso")
+                            .size(11.0)
+                            .color(crate::theme::success()),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new(
+                            "Per DCIM/Pictures/Documents/Download/WhatsApp/Telegram serve 'Accesso a tutti i file'.",
+                        )
+                        .size(11.0)
+                        .color(crate::theme::warning()),
+                    );
+                    if ui.button("Abilita accesso file").clicked() {
+                        request_access = true;
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut sources.dcim, "DCIM (foto)");
+                    ui.checkbox(&mut sources.pictures, "Pictures (immagini)");
+                    ui.checkbox(&mut sources.documents, "Documents (documenti)");
+                    ui.checkbox(&mut sources.downloads, "Download");
+                    ui.checkbox(&mut sources.whatsapp, "WhatsApp (foto e documenti)");
+                    ui.checkbox(&mut sources.telegram, "Telegram (foto e documenti)");
+                });
+
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("Altra cartella (scelta manuale)")
+                        .size(11.0)
+                        .color(crate::theme::fg_alpha(180)),
+                );
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Scegli cartella…"))
+                    .clicked()
+                {
+                    pick_folder = true;
+                }
+                if sources.custom.is_empty() {
+                    ui.label(
+                        egui::RichText::new("(nessuna)")
+                            .size(11.0)
+                            .color(crate::theme::fg_alpha(150)),
+                    );
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("search-custom-folders")
+                        .max_height(80.0)
+                        .show(ui, |ui| {
+                            for (index, path) in sources.custom.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(path)
+                                                .size(11.0)
+                                                .color(crate::theme::fg_alpha(190)),
+                                        )
+                                        .wrap(),
+                                    );
+                                    if ui.small_button("Rimuovi").clicked() {
+                                        remove_custom = Some(index);
+                                    }
+                                });
+                            }
+                        });
+                }
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Indicizza ora"))
+                        .clicked()
+                    {
+                        do_index = true;
+                    }
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Svuota indice"))
+                        .clicked()
+                    {
+                        do_clear = true;
+                    }
+                    if ui.button("Chiudi").clicked() {
+                        do_close = true;
+                    }
+                });
+                ui.add_space(6.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new("written by reverseloop-dev")
+                            .italics()
+                            .size(10.0)
+                            .color(crate::theme::fg_alpha(110)),
+                    );
+                });
+            });
+
+        if request_access {
+            crate::bridge::request_all_files_access();
+        }
+        if pick_folder {
+            crate::bridge::pick_search_folder();
+            self.folder_pick_pending = true;
+            self.options_notice = Some("Seleziona una cartella…".to_string());
+        }
+        if let Some(index) = remove_custom {
+            if index < sources.custom.len() {
+                sources.custom.remove(index);
+                self.options_notice = Some("Cartella rimossa".to_string());
+            }
+        }
+        if sources != self.sources {
+            self.sources = sources;
+            self.save_sources();
+            if remove_custom.is_none() {
+                self.options_notice = Some(
+                    "Cartelle aggiornate: premi Indicizza ora per aggiornare l'indice."
+                        .to_string(),
+                );
+            }
+        }
+        if do_close {
+            self.options_open = false;
+        }
+        if do_index {
+            self.start_index();
+        }
+        if do_clear {
+            self.start_clear();
+        }
+    }
+
+    fn draw_help_window(&mut self, ctx: &egui::Context, screen: egui::Rect) {
+        let mut do_close = false;
+        egui::Area::new(egui::Id::new("search-help-block"))
+            .order(egui::Order::Middle)
+            .fixed_pos(egui::Pos2::ZERO)
+            .show(ctx, |ui| {
+                ui.painter().rect_filled(
+                    screen,
+                    egui::CornerRadius::ZERO,
+                    crate::theme::overlay_alpha(150),
+                );
+                let _ = ui.interact(
+                    screen,
+                    egui::Id::new("search-help-block"),
+                    egui::Sense::click(),
+                );
+            });
+        egui::Window::new("Come funziona la ricerca")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_width((screen.width() * 0.88).min(480.0))
+            .show(ctx, |ui| {
+                let max_height = (screen.height() * 0.56).max(240.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("search-help-scroll")
+                    .max_height(max_height)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let paragraphs = [
+                            "La ricerca di H2O è locale: foto e documenti restano sul dispositivo e non vengono caricati online. Solo il download iniziale del modello semantico richiede connessione.",
+                            "Foto e immagini — modello visivo locale (ML Kit): riconosce oggetti e scene (es. auto, cane, mare) e legge il testo scritto nella foto (OCR). Esempio foto: cerchi «auto» e compare la foto di un'auto anche se non contiene testo; se nella foto c'è un cartello con «officina», la trovi anche cercando «officina».",
+                            "Documenti e testi — modello semantico multilingue (multilingual-e5-small) combinato con ricerca lessicale: capisce il significato, non solo le parole esatte. Esempio documento: cerchi «bolletta luce» e compare una fattura che parla di «energia elettrica» anche se non usa quelle parole; cerchi «farmacia» e trovi la ricevuta della farmacia.",
+                            "Risultati: ordinati per somiglianza (punteggio); le foto mostrano una miniatura, i documenti un estratto.",
+                            "Cartelle: apri l'ingranaggio in Cerca e scegli DCIM, Pictures, Documents, Download, WhatsApp, Telegram oppure «Scegli cartella…» per una cartella personalizzata; poi premi «Indicizza ora». Formati supportati: jpg/jpeg/png/webp, pdf/txt/md/eml/json/csv/html/log.",
+                        ];
+                        for paragraph in paragraphs {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(paragraph)
+                                        .size(12.0)
+                                        .color(crate::theme::fg_alpha(210)),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(8.0);
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.vertical_centered(|ui| {
+                    if ui.button("Chiudi").clicked() {
+                        do_close = true;
+                    }
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new("written by reverseloop-dev")
+                            .italics()
+                            .size(10.0)
+                            .color(crate::theme::fg_alpha(110)),
+                    );
+                });
+            });
+        if do_close {
+            self.help_open = false;
+        }
+    }
+
+    fn draw_preview_window(&mut self, ctx: &egui::Context, screen: egui::Rect) {
+        let Some(hit) = self.preview_hit.clone() else {
+            return;
+        };
+        let mut close = false;
+        let mut open_folder = false;
+
+        egui::Area::new(egui::Id::new("search-preview-block"))
+            .order(egui::Order::Middle)
+            .fixed_pos(egui::Pos2::ZERO)
+            .show(ctx, |ui| {
+                ui.painter().rect_filled(
+                    screen,
+                    egui::CornerRadius::ZERO,
+                    crate::theme::overlay_alpha(150),
+                );
+                let _ = ui.interact(
+                    screen,
+                    egui::Id::new("search-preview-block"),
+                    egui::Sense::click(),
+                );
+            });
+
+        egui::Window::new("Anteprima")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_width((screen.width() * 0.88).min(480.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(&hit.title)
+                        .size(16.0)
+                        .strong()
+                        .color(crate::theme::fg()),
+                );
+                ui.label(
+                    egui::RichText::new(format!("{} · {:.3}", hit.kind, hit.score))
+                        .size(11.0)
+                        .color(crate::theme::fg_alpha(170)),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&hit.path)
+                            .size(11.0)
+                            .color(crate::theme::fg_alpha(140)),
+                    )
+                    .wrap(),
+                );
+                ui.separator();
+                let preview_text = if hit.preview.is_empty() {
+                    hit.snippet.as_str()
+                } else {
+                    hit.preview.as_str()
+                };
+                if hit.kind == "image" {
+                    let texture = self.preview_large_texture(ctx, &hit.path);
+                    if let Some(texture) = &texture {
+                        let avail_width = ui.available_width().max(120.0);
+                        let size = texture.size_vec2();
+                        let scale = (avail_width / size.x.max(1.0))
+                            .min(280.0 / size.y.max(1.0))
+                            .min(1.0);
+                        let draw_size = Vec2::new(
+                            (size.x.max(1.0) * scale).max(1.0),
+                            (size.y.max(1.0) * scale).max(1.0),
+                        );
+                        let (rect, _) =
+                            ui.allocate_exact_size(draw_size, egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            rect,
+                            egui::CornerRadius::same(6),
+                            crate::theme::surface(),
+                        );
+                        ui.painter().image(
+                            texture.id(),
+                            rect,
+                            egui::Rect::from_min_max(
+                                egui::Pos2::ZERO,
+                                egui::Pos2::new(1.0, 1.0),
+                            ),
+                            crate::theme::image_tint(255),
+                        );
+                        ui.painter().rect_stroke(
+                            rect,
+                            egui::CornerRadius::same(6),
+                            egui::Stroke::new(1.0, crate::theme::border()),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("search-preview-image-text")
+                            .max_height(140.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(preview_text)
+                                            .size(11.0)
+                                            .color(crate::theme::fg_alpha(210)),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    } else {
+                        ui.label(
+                            egui::RichText::new("Anteprima immagine non disponibile")
+                                .size(12.0)
+                                .color(crate::theme::fg_alpha(170)),
+                        );
+                    }
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("search-preview-text")
+                        .max_height(280.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(preview_text)
+                                        .size(12.0)
+                                        .color(crate::theme::fg_alpha(215)),
+                                )
+                                .wrap(),
+                            );
+                        });
+                }
+                if let Some(error) = &self.preview_error {
+                    ui.label(
+                        egui::RichText::new(error)
+                            .size(12.0)
+                            .color(crate::theme::danger()),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let primary_text = egui::RichText::new("Apri cartella")
+                        .color(crate::theme::on_accent());
+                    if ui
+                        .add(egui::Button::new(primary_text).fill(crate::theme::accent()))
+                        .clicked()
+                    {
+                        open_folder = true;
+                    }
+                    if ui.button("Chiudi").clicked() {
+                        close = true;
+                    }
+                });
+                ui.add_space(6.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new("written by reverseloop-dev")
+                            .italics()
+                            .size(10.0)
+                            .color(crate::theme::fg_alpha(110)),
+                    );
+                });
+            });
+
+        if open_folder {
+            if crate::bridge::open_file_folder(&hit.path) {
+                self.preview_hit = None;
+                self.preview_texture = None;
+                self.preview_error = None;
+            } else {
+                self.preview_error = Some("Impossibile aprire la cartella".to_string());
+            }
+        }
+        if close {
+            self.preview_hit = None;
+            self.preview_texture = None;
+            self.preview_error = None;
+        }
+    }
+
+    fn preview_large_texture(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+    ) -> Option<egui::TextureHandle> {
+        if let Some((cached_path, texture)) = &self.preview_texture {
+            if cached_path == path {
+                return Some(texture.clone());
+            }
+        }
+        let texture = image::open(path).ok().and_then(|image| {
+            let max_side = image.width().max(image.height());
+            let resized = if max_side > 640 {
+                let scale = 640.0 / max_side as f32;
+                let width = ((image.width() as f32 * scale).round() as u32).max(1);
+                let height = ((image.height() as f32 * scale).round() as u32).max(1);
+                image.resize(width, height, image::imageops::FilterType::Triangle)
+            } else {
+                image
+            };
+            let rgba = resized.to_rgba8();
+            let (width, height) = rgba.dimensions();
+            let color = egui::ColorImage::from_rgba_unmultiplied(
+                [width as usize, height as usize],
+                rgba.as_raw(),
+            );
+            Some(ctx.load_texture(
+                format!("search-preview-{path}"),
+                color,
+                egui::TextureOptions::LINEAR,
+            ))
+        });
+        if let Some(texture) = &texture {
+            self.preview_texture = Some((path.to_string(), texture.clone()));
+        } else {
+            self.preview_texture = None;
+        }
+        texture
+    }
+
+    pub fn close_options(&mut self) -> bool {
+        let was_open = self.options_open || self.help_open || self.preview_hit.is_some();
+        self.options_open = false;
+        self.help_open = false;
+        self.preview_hit = None;
+        self.preview_texture = None;
+        self.preview_error = None;
+        was_open
+    }
+
+    pub fn close_input(&mut self) {
+        if let Some(ctx) = &self.ctx {
+            ctx.memory_mut(|memory| memory.surrender_focus(egui::Id::unique("search-input")));
+        }
+        self.input_focused = false;
+    }
+
+    pub fn draw_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        safe_top: f32,
+        safe_bottom: f32,
+        keyboard_height: f32,
+        interactive: bool,
+    ) {
+        const PAGE_BOTTOM_RESERVE: f32 = 76.0;
+        self.keyboard_height = keyboard_height;
+        let content = egui::Rect::from_min_max(
+            egui::Pos2::new(rect.left() + 16.0, rect.top() + safe_top + 10.0),
+            egui::Pos2::new(
+                rect.right() - 16.0,
+                rect.bottom() - safe_bottom - self.keyboard_height - PAGE_BOTTOM_RESERVE,
+            ),
+        );
+        if content.width() <= 20.0 || content.height() <= 20.0 {
+            return;
+        }
+
+        let mut submit = false;
+        let mut start_index = false;
+        let mut open_options = false;
+        let mut open_help = false;
+        let busy = self.busy;
+
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(content)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| {
+                ui.set_clip_rect(content);
+
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new("Cerca")
+                                .size(26.0)
+                                .strong()
+                                .color(crate::theme::fg()),
+                        );
+                        ui.label(
+                            egui::RichText::new("ricerca locale")
+                                .size(12.0)
+                                .color(crate::theme::fg_alpha(170)),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (button, response) = ui.allocate_exact_size(
+                            Vec2::splat(36.0),
+                            if interactive {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        ui.painter().rect_filled(
+                            button,
+                            egui::CornerRadius::same(18),
+                            if crate::theme::is_ink() {
+                                crate::theme::card()
+                            } else {
+                                crate::theme::overlay_alpha(95)
+                            },
+                        );
+                        if crate::theme::is_ink() {
+                            ui.painter().rect_stroke(
+                                button,
+                                egui::CornerRadius::same(18),
+                                egui::Stroke::new(1.0, crate::theme::border()),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        paint_gear(ui.painter(), button.center(), 8.5, crate::theme::fg());
+                        if response.clicked() {
+                            open_options = true;
+                        }
+                        let (help_button, help_response) = ui.allocate_exact_size(
+                            Vec2::splat(36.0),
+                            if interactive {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        ui.painter().rect_filled(
+                            help_button,
+                            egui::CornerRadius::same(18),
+                            if crate::theme::is_ink() {
+                                crate::theme::card()
+                            } else {
+                                crate::theme::overlay_alpha(95)
+                            },
+                        );
+                        if crate::theme::is_ink() {
+                            ui.painter().rect_stroke(
+                                help_button,
+                                egui::CornerRadius::same(18),
+                                egui::Stroke::new(1.0, crate::theme::border()),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        ui.painter().text(
+                            help_button.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "?",
+                            egui::FontId::proportional(19.0),
+                            crate::theme::fg(),
+                        );
+                        help_response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                true,
+                                "Come funziona la ricerca",
+                            )
+                        });
+                        if help_response.clicked() {
+                            open_help = true;
+                        }
+                    });
+                });
+
+                ui.add_space(8.0);
+                let edit = egui::TextEdit::singleline(&mut self.query)
+                    .id(egui::Id::unique("search-input"))
+                    .hint_text("Cerca nei documenti…")
+                    .desired_width(ui.available_width());
+                let response = ui.add_enabled(interactive, edit);
+                if response.has_focus() {
+                    self.input_focused = true;
+                } else if self.input_focused {
+                    self.input_focused = false;
+                }
+                let enter = ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    && (response.has_focus() || response.lost_focus());
+                if interactive && enter {
+                    submit = true;
+                }
+
+                ui.add_space(6.0);
+                let can_query = interactive && !busy;
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(can_query, egui::Button::new("Cerca"))
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                    if ui
+                        .add_enabled(interactive && !busy, egui::Button::new("Indicizza ora"))
+                        .clicked()
+                    {
+                        start_index = true;
+                    }
+                });
+
+                ui.add_space(6.0);
+                if !self.status.is_empty() {
+                    ui.label(
+                        egui::RichText::new(&self.status)
+                            .size(12.0)
+                            .color(crate::theme::fg_alpha(190)),
+                    );
+                }
+                if self.item_count > 0 || self.chunk_count > 0 {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} documenti · {} blocchi · {}",
+                            self.item_count,
+                            self.chunk_count,
+                            if self.semantic {
+                                "semantica"
+                            } else {
+                                "lessicale"
+                            }
+                        ))
+                        .size(11.0)
+                        .color(crate::theme::fg_alpha(150)),
+                    );
+                }
+                if let Some(error) = &self.error {
+                    ui.label(
+                        egui::RichText::new(error)
+                            .size(12.0)
+                            .color(crate::theme::danger()),
+                    );
+                }
+                if let Some(model_error) = &self.model_error {
+                    if self.error.as_deref() != Some(model_error.as_str()) {
+                        ui.label(
+                            egui::RichText::new(model_error)
+                                .size(11.0)
+                                .color(crate::theme::warning()),
+                        );
+                    }
+                }
+
+                ui.add_space(6.0);
+                if self.hits.is_empty() {
+                    if !busy && !self.status.is_empty() && self.error.is_none() {
+                        ui.label(
+                            egui::RichText::new("Nessun risultato.")
+                                .size(13.0)
+                                .color(crate::theme::fg_alpha(160)),
+                        );
+                    }
+                } else {
+                    ui.label(
+                        egui::RichText::new("Tocca un risultato per l'anteprima")
+                            .size(11.0)
+                            .color(crate::theme::fg_alpha(140)),
+                    );
+                    ui.add_space(4.0);
+                    let hits = self.hits.clone();
+                    let ctx = ui.ctx().clone();
+                    let max_height = ui.available_height().max(0.0);
+                    let mut clicked_hit: Option<SearchHit> = None;
+                    let draw_hit_text = |ui: &mut egui::Ui, hit: &SearchHit| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(&hit.title)
+                                    .size(15.0)
+                                    .strong()
+                                    .color(crate::theme::fg()),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("{:.3}", hit.score))
+                                    .size(12.0)
+                                    .color(crate::theme::accent()),
+                            );
+                        });
+                        ui.label(
+                            egui::RichText::new(format!("{} · {}", hit.kind, hit.path))
+                                .size(11.0)
+                                .color(crate::theme::fg_alpha(150)),
+                        );
+                        ui.label(
+                            egui::RichText::new(&hit.snippet)
+                                .size(12.0)
+                                .color(crate::theme::fg_alpha(215)),
+                        );
+                    };
+                    if max_height > 0.0 {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .max_height(max_height)
+                            .show(ui, |ui| {
+                                for hit in &hits {
+                                    let scope = ui.scope(|ui| {
+                                        if hit.kind == "image" {
+                                            let texture = self.thumbnail(&ctx, &hit.path);
+                                            ui.horizontal(|ui| {
+                                                if let Some(texture) = &texture {
+                                                    let (cell, _) = ui.allocate_exact_size(
+                                                        Vec2::splat(76.0),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    ui.painter().rect_filled(
+                                                        cell,
+                                                        egui::CornerRadius::same(8),
+                                                        crate::theme::surface(),
+                                                    );
+                                                    let size = texture.size_vec2();
+                                                    let scale = (74.0 / size.x.max(1.0))
+                                                        .min(74.0 / size.y.max(1.0));
+                                                    let draw_size = Vec2::new(
+                                                        size.x.max(1.0) * scale,
+                                                        size.y.max(1.0) * scale,
+                                                    );
+                                                    let image_rect =
+                                                        egui::Rect::from_center_size(
+                                                            cell.center(),
+                                                            draw_size,
+                                                        );
+                                                    ui.painter().image(
+                                                        texture.id(),
+                                                        image_rect,
+                                                        egui::Rect::from_min_max(
+                                                            egui::Pos2::ZERO,
+                                                            egui::Pos2::new(1.0, 1.0),
+                                                        ),
+                                                        crate::theme::image_tint(255),
+                                                    );
+                                                    ui.painter().rect_stroke(
+                                                        cell,
+                                                        egui::CornerRadius::same(8),
+                                                        egui::Stroke::new(
+                                                            1.0,
+                                                            crate::theme::border(),
+                                                        ),
+                                                        egui::StrokeKind::Inside,
+                                                    );
+                                                }
+                                                ui.vertical(|ui| draw_hit_text(ui, hit));
+                                            });
+                                        } else {
+                                            draw_hit_text(ui, hit);
+                                        }
+                                    });
+                                    let response = scope
+                                        .response
+                                        .interact(egui::Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if response.clicked() {
+                                        clicked_hit = Some(hit.clone());
+                                    }
+                                    ui.add_space(8.0);
+                                    ui.separator();
+                                }
+                            });
+                    }
+                    if let Some(hit) = clicked_hit {
+                        self.preview_hit = Some(hit);
+                        self.options_open = false;
+                        self.help_open = false;
+                        self.preview_error = None;
+                    }
+                }
+            },
+        );
+
+        if open_help {
+            self.help_open = true;
+            self.options_open = false;
+        }
+        if open_options {
+            self.options_open = true;
+            self.help_open = false;
+        }
+        if submit {
+            self.start_query();
+        }
+        if start_index {
+            self.start_index();
+        }
+    }
+
+    fn thumbnail(&mut self, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+        if let Some(cached) = self.thumbnails.get(path) {
+            return cached.clone();
+        }
+        if self.thumbnails.len() >= 64 {
+            self.thumbnails.clear();
+        }
+        let texture = image::open(path).ok().map(|image| {
+            let thumb = image.thumbnail(128, 128).to_rgba8();
+            let (width, height) = thumb.dimensions();
+            let color = egui::ColorImage::from_rgba_unmultiplied(
+                [width as usize, height as usize],
+                thumb.as_raw(),
+            );
+            ctx.load_texture(
+                format!("search-thumb-{path}"),
+                color,
+                egui::TextureOptions::LINEAR,
+            )
+        });
+        self.thumbnails.insert(path.to_string(), texture.clone());
+        texture
+    }
+
+    fn start_query(&mut self) {
+        if self.busy {
+            return;
+        }
+        let query = self.query.trim().to_string();
+        if query.is_empty() {
+            self.status = "Scrivi qualcosa da cercare".to_string();
+            return;
+        }
+        if self.worker_tx.send(Job::Query(query)).is_err() {
+            self.status = "Worker ricerca non attivo".to_string();
+            self.busy = false;
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        self.hits.clear();
+        self.thumbnails.clear();
+        self.preview_hit = None;
+        self.preview_texture = None;
+        self.preview_error = None;
+        self.semantic = false;
+        self.status = "Cerco…".to_string();
+    }
+
+    fn start_index(&mut self) {
+        if self.busy {
+            return;
+        }
+        let all_files_access = crate::bridge::has_all_files_access();
+        self.all_files_access = all_files_access;
+        if self.any_extra_selected() && !all_files_access {
+            self.error = Some(
+                "Per indicizzare le cartelle selezionate abilita 'Accesso a tutti i file' nelle impostazioni ricerca."
+                    .to_string(),
+            );
+            self.status = "Indicizzazione non avviata".to_string();
+            return;
+        }
+        let mut roots = vec![self.docs_dir.clone()];
+        roots.extend(self.external_roots());
+        if self.worker_tx.send(Job::Index { roots }).is_err() {
+            self.status = "Worker ricerca non attivo".to_string();
+            self.busy = false;
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        self.options_notice = None;
+        self.preview_hit = None;
+        self.preview_texture = None;
+        self.preview_error = None;
+        self.status = "Indicizzo…".to_string();
+    }
+
+    fn start_clear(&mut self) {
+        if self.busy {
+            return;
+        }
+        if self.worker_tx.send(Job::Clear).is_err() {
+            self.status = "Worker ricerca non attivo".to_string();
+            self.busy = false;
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        self.preview_hit = None;
+        self.preview_texture = None;
+        self.preview_error = None;
+        self.status = "Svuoto indice…".to_string();
+    }
+
+    fn handle_message(&mut self, message: SearchMsg) {
+        match message {
+            SearchMsg::Progress {
+                current,
+                total,
+                chunks,
+            } => {
+                self.status = format!("Indicizzo {current}/{total} · {chunks} blocchi");
+            }
+            SearchMsg::ModelState { ready, error } => {
+                self.model_ready = Some(ready);
+                self.model_error = error;
+            }
+            SearchMsg::IndexDone {
+                items,
+                chunks,
+                elapsed_ms,
+                error,
+            } => {
+                self.busy = false;
+                self.item_count = items;
+                self.chunk_count = chunks;
+                self.hits.clear();
+                self.thumbnails.clear();
+                self.error = error;
+                self.status = if items == 0 {
+                    format!("Nessun documento indicizzato · {elapsed_ms} ms")
+                } else {
+                    format!(
+                        "Indice aggiornato: {items} documenti, {chunks} blocchi · {elapsed_ms} ms"
+                    )
+                };
+            }
+            SearchMsg::Cleared { error } => {
+                self.busy = false;
+                self.item_count = 0;
+                self.chunk_count = 0;
+                self.hits.clear();
+                self.thumbnails.clear();
+                self.error = error;
+                self.status = "Indice svuotato".to_string();
+            }
+            SearchMsg::Results {
+                hits,
+                elapsed_ms,
+                semantic,
+                error,
+            } => {
+                self.busy = false;
+                self.semantic = semantic;
+                self.hits = hits;
+                self.error = error;
+                self.status = if self.hits.is_empty() {
+                    format!("Nessun risultato · {elapsed_ms} ms")
+                } else {
+                    format!(
+                        "{} risultati · {elapsed_ms} ms · {}",
+                        self.hits.len(),
+                        if semantic { "semantica" } else { "lessicale" }
+                    )
+                };
+            }
+        }
+    }
+
+    fn model_status_text(&self) -> String {
+        if let Some(error) = &self.model_error {
+            return error.clone();
+        }
+        if self.model_ready == Some(true) {
+            return "Modello pronto (multilingual-e5-small)".to_string();
+        }
+        if model_files_present(&self.model_dir) {
+            "Modello presente (multilingual-e5-small)".to_string()
+        } else {
+            format!("Modello non trovato in {}", self.model_dir.display())
+        }
+    }
+}
+
+struct Worker {
+    jobs: Receiver<Job>,
+    tx: Sender<SearchMsg>,
+    docs_dir: PathBuf,
+    model_dir: PathBuf,
+    index_path: PathBuf,
+    model: Option<TextEmbedding>,
+    model_error: Option<String>,
+    index: Option<SearchIndex>,
+}
+
+impl Worker {
+    fn run(mut self) {
+        while let Ok(job) = self.jobs.recv() {
+            match job {
+                Job::Index { roots } => self.index_docs(&roots),
+                Job::Query(query) => self.query(&query),
+                Job::Clear => self.clear(),
+            }
+        }
+    }
+
+    fn ensure_model(&mut self) -> Result<(), String> {
+        if self.model.is_some() {
+            return Ok(());
+        }
+        let model_dir = self.model_dir.clone();
+        let tx = self.tx.clone();
+        let loaded = (|| -> Result<TextEmbedding, String> {
+            if !model_files_present(&model_dir) {
+                log::info!("search: scarico modello embedding");
+                let _ = tx.send(SearchMsg::ModelState {
+                    ready: false,
+                    error: Some("Scarico modello embedding…".to_string()),
+                });
+                if !crate::bridge::download_embedding_model() {
+                    return Err(format!(
+                        "Modello embedding non presente e download non riuscito in {}",
+                        model_dir.display()
+                    ));
+                }
+            }
+            if !model_files_present(&model_dir) {
+                return Err(format!("Modello non trovato in {}", model_dir.display()));
+            }
+            let read = |name: &str| {
+                fs::read(model_dir.join(name))
+                    .map_err(|error| format!("Modello non leggibile ({name}): {error}"))
+            };
+            let onnx_file = read("model_quantized.onnx")?;
+            let tokenizer_files = TokenizerFiles {
+                tokenizer_file: read("tokenizer.json")?,
+                config_file: read("config.json")?,
+                special_tokens_map_file: read("special_tokens_map.json")?,
+                tokenizer_config_file: read("tokenizer_config.json")?,
+            };
+            let model = UserDefinedEmbeddingModel::new(onnx_file, tokenizer_files)
+                .with_pooling(Pooling::Mean)
+                .with_quantization(QuantizationMode::Dynamic);
+            let options = InitOptionsUserDefined::default()
+                .with_max_length(256)
+                .with_intra_threads(4);
+            TextEmbedding::try_new_from_user_defined(model, options)
+                .map_err(|error| format!("Modello non caricato: {error}"))
+        })();
+
+        match loaded {
+            Ok(model) => {
+                log::info!("search model caricato da {}", model_dir.display());
+                self.model = Some(model);
+                self.model_error = None;
+                let _ = self.tx.send(SearchMsg::ModelState {
+                    ready: true,
+                    error: None,
+                });
+                Ok(())
+            }
+            Err(error) => {
+                log::warn!("search model non disponibile: {error}");
+                self.model = None;
+                self.model_error = Some(error.clone());
+                let _ = self.tx.send(SearchMsg::ModelState {
+                    ready: false,
+                    error: Some(error.clone()),
+                });
+                Err(error)
+            }
+        }
+    }
+
+    fn embed(&mut self, text: &str) -> Option<Vec<f32>> {
+        let result = {
+            let model = self.model.as_mut()?;
+            model.embed([text], None)
+        };
+        match result {
+            Ok(mut vectors) => {
+                let mut vector = vectors.pop().unwrap_or_default();
+                normalize_vector(&mut vector);
+                if vector.is_empty() {
+                    None
+                } else {
+                    Some(vector)
+                }
+            }
+            Err(error) => {
+                let message = format!("Errore embedding: {error}");
+                log::warn!("{message}");
+                self.model = None;
+                self.model_error = Some(message.clone());
+                let _ = self.tx.send(SearchMsg::ModelState {
+                    ready: false,
+                    error: Some(message),
+                });
+                None
+            }
+        }
+    }
+
+    fn index_docs(&mut self, roots: &[PathBuf]) {
+        let started = Instant::now();
+        if let Err(error) = fs::create_dir_all(&self.docs_dir) {
+            let error = format!(
+                "Cartella documenti non accessibile ({}): {error}",
+                self.docs_dir.display()
+            );
+            log::warn!("{error}");
+            let _ = self.tx.send(SearchMsg::IndexDone {
+                items: 0,
+                chunks: 0,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                error: Some(error),
+            });
+            return;
+        }
+
+        let mut all_paths = Vec::new();
+        for root in roots {
+            if root.is_dir() {
+                collect_docs(root, &mut all_paths);
+            } else {
+                log::warn!(
+                    "search: cartella ignorata (non trovata): {}",
+                    root.display()
+                );
+            }
+        }
+        let mut seen_paths = HashSet::new();
+        let mut paths: Vec<PathBuf> = all_paths
+            .into_iter()
+            .filter(|path| {
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| DOC_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+                    .unwrap_or(false)
+            })
+            .filter(|path| seen_paths.insert(path.clone()))
+            .collect();
+        let mut file_limit_exceeded = false;
+        if paths.len() > MAX_FILES {
+            paths.truncate(MAX_FILES);
+            file_limit_exceeded = true;
+        }
+        let total = paths.len();
+
+        let model_result = self.ensure_model();
+        let mut model_error = self.model_error.clone();
+        let mut embed_enabled = model_result.is_ok();
+        if let Err(error) = model_result {
+            if model_error.is_none() {
+                model_error = Some(error);
+            }
+        }
+
+        let mut index = SearchIndex::default();
+        let mut chunk_total = 0usize;
+        let mut skipped = 0usize;
+        let mut truncated = false;
+
+        for (position, path) in paths.iter().enumerate() {
+            if chunk_total >= MAX_TOTAL_CHUNKS {
+                truncated = true;
+                break;
+            }
+            let metadata = match fs::metadata(path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    log::warn!("search: metadati non letti per {}: {error}", path.display());
+                    skipped += 1;
+                    continue;
+                }
+            };
+            if metadata.len() > MAX_FILE_BYTES {
+                skipped += 1;
+                let _ = self.tx.send(SearchMsg::Progress {
+                    current: position + 1,
+                    total,
+                    chunks: chunk_total,
+                });
+                continue;
+            }
+
+            let extension = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_image = matches!(extension.as_str(), "jpg" | "jpeg" | "png" | "webp");
+            let (text, item_kind) = if is_image {
+                let path_string = path.to_string_lossy();
+                let analysis = crate::bridge::analyze_image(&path_string)
+                    .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
+                let labels = analysis
+                    .as_ref()
+                    .and_then(|value| value.get("labels"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let ocr = analysis
+                    .as_ref()
+                    .and_then(|value| value.get("ocr"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let mut combined = labels.clone();
+                if !ocr.is_empty() {
+                    if !combined.is_empty() {
+                        combined.push_str(". ");
+                    }
+                    combined.push_str(&ocr);
+                }
+                let combined = augment_image_text(&labels, &combined);
+                (combined, "image".to_string())
+            } else {
+                match read_document(path, &extension) {
+                    Ok(text) => (text, extension.clone()),
+                    Err(error) => {
+                        log::warn!("search: {} non letto: {error}", path.display());
+                        skipped += 1;
+                        let _ = self.tx.send(SearchMsg::Progress {
+                            current: position + 1,
+                            total,
+                            chunks: chunk_total,
+                        });
+                        continue;
+                    }
+                }
+            };
+            if text.trim().is_empty() {
+                log::warn!("search: {} senza testo riconosciuto", path.display());
+                skipped += 1;
+                let _ = self.tx.send(SearchMsg::Progress {
+                    current: position + 1,
+                    total,
+                    chunks: chunk_total,
+                });
+                continue;
+            }
+            let pieces = chunk_text(&text, MAX_CHUNKS_PER_FILE);
+            if !pieces.is_empty() {
+                let item_index = index.items.len();
+                let mut file_chunks = Vec::new();
+                for piece in pieces {
+                    if chunk_total + file_chunks.len() >= MAX_TOTAL_CHUNKS {
+                        truncated = true;
+                        break;
+                    }
+                    let vector = if embed_enabled {
+                        match self.embed(&format!("passage: {piece}")) {
+                            Some(vector) => Some(vector),
+                            None => {
+                                embed_enabled = false;
+                                model_error = self.model_error.clone();
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    file_chunks.push(IndexChunk {
+                        item: item_index,
+                        text: piece,
+                        vector: vector.unwrap_or_default(),
+                    });
+                }
+                if !file_chunks.is_empty() {
+                    let title = path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .filter(|stem| !stem.is_empty())
+                        .map(|stem| stem.to_string())
+                        .unwrap_or_else(|| {
+                            path.file_name()
+                                .map(|name| name.to_string_lossy().to_string())
+                                .unwrap_or_else(|| path.to_string_lossy().to_string())
+                        });
+                    let mtime = metadata
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                        .map(|duration| duration.as_millis() as u64)
+                        .unwrap_or(0);
+                    index.items.push(IndexItem {
+                        path: path.to_string_lossy().to_string(),
+                        title,
+                        kind: item_kind,
+                        mtime,
+                        size: metadata.len(),
+                    });
+                    chunk_total += file_chunks.len();
+                    index.chunks.extend(file_chunks);
+                }
+            }
+            let _ = self.tx.send(SearchMsg::Progress {
+                current: position + 1,
+                total,
+                chunks: chunk_total,
+            });
+        }
+
+        let items = index.items.len();
+        let chunks = index.chunks.len();
+        let save_error = save_index(&self.index_path, &index).err();
+        if let Some(error) = &save_error {
+            log::warn!("search index non salvato: {error}");
+        }
+        self.index = Some(index);
+
+        let mut final_error = match (model_error, save_error, skipped) {
+            (Some(model), Some(save), _) => Some(format!("{model}; indice non salvato: {save}")),
+            (Some(model), None, 0) => Some(model),
+            (Some(model), None, n) => Some(format!("{model}; {n} file ignorati")),
+            (None, Some(save), _) => Some(format!("indice non salvato: {save}")),
+            (None, None, 0) => None,
+            (None, None, n) => Some(format!("{n} file non letti")),
+        };
+        if truncated {
+            log::warn!(
+                "search: limite di {MAX_TOTAL_CHUNKS} blocchi raggiunto, alcuni documenti non indicizzati"
+            );
+            if final_error.is_none() {
+                final_error = Some(format!(
+                    "Limite di {MAX_TOTAL_CHUNKS} blocchi raggiunto: alcuni documenti non sono stati indicizzati"
+                ));
+            }
+        }
+        if file_limit_exceeded {
+            let message = format!(
+                "Limite di {MAX_FILES} file raggiunto: alcuni file non sono stati indicizzati"
+            );
+            log::warn!("search: {message}");
+            final_error = Some(match final_error {
+                Some(existing) => format!("{existing}; {message}"),
+                None => message,
+            });
+        }
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        log::info!(
+            "search index: {items} documenti, {chunks} blocchi, {elapsed_ms} ms, roots={}, docs={}",
+            roots.len(),
+            self.docs_dir.display()
+        );
+        let _ = self.tx.send(SearchMsg::IndexDone {
+            items,
+            chunks,
+            elapsed_ms,
+            error: final_error,
+        });
+    }
+
+    fn query(&mut self, query: &str) {
+        let started = Instant::now();
+        if self.index.is_none() {
+            match load_index(&self.index_path) {
+                Ok(Some(index)) => self.index = Some(index),
+                Ok(None) => self.index = Some(SearchIndex::default()),
+                Err(error) => {
+                    log::warn!("search index non leggibile: {error}");
+                    self.index = Some(SearchIndex::default());
+                    let _ = self.tx.send(SearchMsg::Results {
+                        hits: Vec::new(),
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        semantic: false,
+                        error: Some("Indice non leggibile. Premi Indicizza ora.".to_string()),
+                    });
+                    return;
+                }
+            }
+        }
+        let is_empty = self
+            .index
+            .as_ref()
+            .map(|index| index.chunks.is_empty())
+            .unwrap_or(true);
+        if is_empty {
+            let _ = self.tx.send(SearchMsg::Results {
+                hits: Vec::new(),
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                semantic: false,
+                error: Some("Indice vuoto. Premi Indicizza ora.".to_string()),
+            });
+            return;
+        }
+
+        let semantic_ready = self.ensure_model().is_ok();
+        let mut error = if semantic_ready {
+            None
+        } else {
+            self.model_error.clone()
+        };
+        let mut query_vector: Option<Vec<f32>> = None;
+        if semantic_ready {
+            let prefixed = format!("query: {query}");
+            if let Some(mut vector) = self.embed(&prefixed) {
+                if vector.is_empty() {
+                    error = Some("Embedding vuoto".to_string());
+                } else {
+                    vector.shrink_to_fit();
+                    query_vector = Some(vector);
+                }
+            } else {
+                error = self
+                    .model_error
+                    .clone()
+                    .or_else(|| Some("Embedding non riuscito".to_string()));
+            }
+        }
+        let query_lower = query.to_lowercase();
+        let tokens = query_tokens(&query_lower);
+        let index = match self.index.as_ref() {
+            Some(index) => index,
+            None => {
+                let _ = self.tx.send(SearchMsg::Results {
+                    hits: Vec::new(),
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    semantic: false,
+                    error: Some("Indice vuoto. Premi Indicizza ora.".to_string()),
+                });
+                return;
+            }
+        };
+
+        let centroid = compute_centroid(&index.chunks);
+        let query_centered = match (&query_vector, &centroid) {
+            (Some(query_vector), Some(centroid))
+                if query_vector.len() == centroid.len() && !centroid.is_empty() =>
+            {
+                let mut centered: Vec<f32> = query_vector
+                    .iter()
+                    .zip(centroid.iter())
+                    .map(|(value, mean)| value - mean)
+                    .collect();
+                normalize_vector(&mut centered);
+                Some(centered)
+            }
+            _ => None,
+        };
+        let semantic = query_centered.is_some();
+        let mut chunk_sem = vec![0.0f32; index.chunks.len()];
+        let mut top_sem = 0.0f32;
+        if let (Some(query_centered), Some(centroid)) = (&query_centered, &centroid) {
+            for (chunk_index, chunk) in index.chunks.iter().enumerate() {
+                if chunk.vector.is_empty() || chunk.vector.len() != centroid.len() {
+                    continue;
+                }
+                let mut centered: Vec<f32> = chunk
+                    .vector
+                    .iter()
+                    .zip(centroid.iter())
+                    .map(|(value, mean)| value - mean)
+                    .collect();
+                normalize_vector(&mut centered);
+                let sem = cosine(query_centered, &centered);
+                if sem.is_finite() {
+                    chunk_sem[chunk_index] = sem;
+                    if sem > top_sem {
+                        top_sem = sem;
+                    }
+                }
+            }
+        }
+        let threshold = 0.30_f32.max(top_sem * 0.35);
+
+        let mut best: HashMap<usize, (f32, usize, f32, usize)> = HashMap::new();
+        let mut lexical_items: HashSet<usize> = HashSet::new();
+        for (chunk_index, chunk) in index.chunks.iter().enumerate() {
+            let chunk_words = word_set(&chunk.text);
+            let matched = tokens
+                .iter()
+                .filter(|token| chunk_words.contains(token.as_str()))
+                .count();
+            if matched > 0 {
+                lexical_items.insert(chunk.item);
+            }
+            let lexical = if tokens.is_empty() {
+                0.0
+            } else {
+                matched as f32 / tokens.len() as f32
+            };
+            let sem_c = chunk_sem[chunk_index];
+            let rank = if semantic {
+                sem_c.max(0.0)
+                    + lexical * 0.35
+                    + if matched > 0 { 0.05 } else { 0.0 }
+            } else {
+                lexical
+            };
+            let entry = best
+                .entry(chunk.item)
+                .or_insert((rank, chunk_index, sem_c, matched));
+            if rank > entry.0 {
+                *entry = (rank, chunk_index, sem_c, matched);
+            }
+        }
+
+        let mut ranked: Vec<(usize, f32, usize, f32, usize)> = best
+            .into_iter()
+            .filter(|(item, _)| *item < index.items.len())
+            .filter(|(item, (_, _, sem_c, _))| {
+                lexical_items.contains(item) || (semantic && *sem_c >= threshold)
+            })
+            .map(|(item, (rank, chunk_index, sem_c, matched))| {
+                (item, rank, chunk_index, sem_c, matched)
+            })
+            .collect();
+        ranked.sort_by(|left, right| {
+            right
+                .1
+                .partial_cmp(&left.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        ranked.truncate(MAX_HITS);
+
+        let hits: Vec<SearchHit> = ranked
+            .into_iter()
+            .map(|(item_index, rank, chunk_index, _, _)| {
+                let item = &index.items[item_index];
+                let chunk = &index.chunks[chunk_index];
+                SearchHit {
+                    title: item.title.clone(),
+                    score: rank.clamp(0.0, 1.0),
+                    path: item.path.clone(),
+                    kind: item.kind.clone(),
+                    snippet: make_snippet(&chunk.text, &tokens, &query_lower),
+                    preview: make_preview(&chunk.text),
+                }
+            })
+            .collect();
+
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        log::info!(
+            "search query: {} risultati, {elapsed_ms} ms, semantic={semantic}",
+            hits.len()
+        );
+        let _ = self.tx.send(SearchMsg::Results {
+            hits,
+            elapsed_ms,
+            semantic,
+            error,
+        });
+    }
+
+    fn clear(&mut self) {
+        let mut error = None;
+        match fs::remove_file(&self.index_path) {
+            Ok(()) => {}
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {}
+            Err(failure) => {
+                error = Some(format!("Indice non svuotato: {failure}"));
+            }
+        }
+        if let Some(error) = &error {
+            log::warn!("{error}");
+        }
+        self.index = Some(SearchIndex::default());
+        log::info!("search index svuotato");
+        let _ = self.tx.send(SearchMsg::Cleared { error });
+    }
+}
+
+fn model_files_present(model_dir: &Path) -> bool {
+    MODEL_FILES
+        .iter()
+        .all(|name| model_dir.join(name).is_file())
+}
+
+fn push_existing_root(roots: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, path: PathBuf) {
+    if path.is_dir() && seen.insert(path.clone()) {
+        roots.push(path);
+    }
+}
+
+fn collect_docs(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.filter_map(|entry| entry.ok()).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            collect_docs(&path, out);
+        } else if file_type.is_file() {
+            out.push(path);
+        }
+    }
+}
+
+fn read_document(path: &Path, extension: &str) -> Result<String, String> {
+    match extension {
+        "pdf" => pdf_extract::extract_text(path).map_err(|error| error.to_string()),
+        "html" | "htm" => {
+            let bytes = fs::read(path).map_err(|error| error.to_string())?;
+            Ok(strip_html(&String::from_utf8_lossy(&bytes)))
+        }
+        _ => {
+            let bytes = fs::read(path).map_err(|error| error.to_string())?;
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        }
+    }
+}
+
+fn strip_html(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    let mut in_tag = false;
+    while let Some(character) = chars.next() {
+        if in_tag {
+            if character == '>' {
+                in_tag = false;
+                output.push(' ');
+            }
+            continue;
+        }
+        if character == '<' {
+            in_tag = true;
+            continue;
+        }
+        if character == '&' {
+            let mut entity = String::new();
+            while let Some(&next) = chars.peek() {
+                if next == ';' || entity.len() >= 10 || next.is_whitespace() {
+                    break;
+                }
+                entity.push(next);
+                chars.next();
+            }
+            if chars.peek() == Some(&';') {
+                chars.next();
+                if let Some(decoded) = decode_entity(&entity) {
+                    output.push_str(decoded);
+                    continue;
+                }
+                output.push('&');
+                output.push_str(&entity);
+                output.push(';');
+                continue;
+            }
+            output.push('&');
+            output.push_str(&entity);
+            continue;
+        }
+        output.push(character);
+    }
+    collapse_whitespace(&output)
+}
+
+fn decode_entity(entity: &str) -> Option<&'static str> {
+    match entity {
+        "amp" => Some("&"),
+        "lt" => Some("<"),
+        "gt" => Some(">"),
+        "quot" => Some("\""),
+        "apos" => Some("'"),
+        "#39" => Some("'"),
+        "nbsp" => Some(" "),
+        _ => None,
+    }
+}
+
+fn collapse_whitespace(input: &str) -> String {
+    input.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn chunk_text(text: &str, max_chunks: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() || max_chunks == 0 {
+        return Vec::new();
+    }
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    while start < chars.len() && chunks.len() < max_chunks {
+        let mut end = (start + CHUNK_CHARS).min(chars.len());
+        if end < chars.len() {
+            let floor = start + CHUNK_CHARS / 2;
+            let mut split = end;
+            while split > floor && !chars[split - 1].is_whitespace() {
+                split -= 1;
+            }
+            if split > floor {
+                end = split;
+            }
+        }
+        let mut chunk_start = start;
+        while chunk_start < end && chars[chunk_start].is_whitespace() {
+            chunk_start += 1;
+        }
+        let mut chunk_end = end;
+        while chunk_end > chunk_start && chars[chunk_end - 1].is_whitespace() {
+            chunk_end -= 1;
+        }
+        if chunk_end > chunk_start {
+            chunks.push(chars[chunk_start..chunk_end].iter().collect());
+        }
+        if end >= chars.len() {
+            break;
+        }
+        start = end.saturating_sub(CHUNK_OVERLAP).max(start + 1);
+    }
+    chunks
+}
+
+fn normalize_vector(vector: &mut [f32]) {
+    let norm = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+    if norm > 1e-12 && norm.is_finite() {
+        for value in vector.iter_mut() {
+            *value /= norm;
+        }
+    }
+}
+
+fn cosine(left: &[f32], right: &[f32]) -> f32 {
+    if left.is_empty() || left.len() != right.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0f32;
+    let mut left_norm = 0.0f32;
+    let mut right_norm = 0.0f32;
+    for (a, b) in left.iter().zip(right.iter()) {
+        dot += a * b;
+        left_norm += a * a;
+        right_norm += b * b;
+    }
+    let denominator = (left_norm.sqrt() * right_norm.sqrt()).max(1e-12);
+    dot / denominator
+}
+
+fn compute_centroid(chunks: &[IndexChunk]) -> Option<Vec<f32>> {
+    let dimension = chunks
+        .iter()
+        .find(|chunk| !chunk.vector.is_empty())
+        .map(|chunk| chunk.vector.len())?;
+    let mut sum = vec![0.0f32; dimension];
+    let mut count = 0usize;
+    for chunk in chunks {
+        if chunk.vector.len() != dimension {
+            continue;
+        }
+        for (total, value) in sum.iter_mut().zip(chunk.vector.iter()) {
+            *total += *value;
+        }
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    let scale = 1.0 / count as f32;
+    for value in &mut sum {
+        *value *= scale;
+    }
+    Some(sum)
+}
+
+fn word_set(text: &str) -> HashSet<String> {
+    text.to_lowercase()
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(|token| token.to_string())
+        .collect()
+}
+
+fn is_stopword(token: &str) -> bool {
+    matches!(
+        token,
+        "che"
+            | "chi"
+            | "cui"
+            | "non"
+            | "per"
+            | "con"
+            | "una"
+            | "uno"
+            | "un"
+            | "il"
+            | "lo"
+            | "la"
+            | "i"
+            | "gli"
+            | "le"
+            | "di"
+            | "da"
+            | "in"
+            | "su"
+            | "tra"
+            | "fra"
+            | "e"
+            | "o"
+            | "a"
+            | "al"
+            | "alla"
+            | "allo"
+            | "ai"
+            | "agli"
+            | "alle"
+            | "del"
+            | "della"
+            | "dello"
+            | "dei"
+            | "degli"
+            | "delle"
+            | "nel"
+            | "nella"
+            | "nello"
+            | "nei"
+            | "negli"
+            | "nelle"
+            | "sul"
+            | "sulla"
+            | "sullo"
+            | "sui"
+            | "sugli"
+            | "sulle"
+            | "come"
+            | "dove"
+            | "quando"
+            | "cosa"
+            | "quale"
+            | "quali"
+            | "sono"
+            | "essere"
+            | "avere"
+            | "ha"
+            | "ho"
+            | "hanno"
+            | "mi"
+            | "ti"
+            | "si"
+            | "ci"
+            | "vi"
+            | "ne"
+            | "me"
+            | "te"
+            | "se"
+            | "mio"
+            | "mia"
+            | "tuo"
+            | "tua"
+            | "suo"
+            | "sua"
+            | "questo"
+            | "questa"
+            | "questi"
+            | "queste"
+            | "quello"
+            | "quella"
+            | "quelli"
+            | "quelle"
+            | "molto"
+            | "poco"
+            | "piu"
+            | "più"
+            | "anche"
+            | "ma"
+            | "poi"
+            | "ora"
+            | "dopo"
+            | "prima"
+            | "dentro"
+            | "fuori"
+            | "sopra"
+            | "sotto"
+            | "the"
+            | "an"
+            | "of"
+            | "to"
+            | "on"
+            | "for"
+            | "with"
+            | "and"
+            | "or"
+            | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "be"
+            | "been"
+            | "being"
+            | "that"
+            | "this"
+            | "these"
+            | "those"
+            | "it"
+            | "its"
+            | "at"
+            | "by"
+            | "from"
+            | "as"
+            | "but"
+            | "not"
+            | "no"
+            | "yes"
+            | "do"
+            | "does"
+            | "did"
+            | "have"
+            | "has"
+            | "had"
+            | "can"
+            | "could"
+            | "should"
+            | "would"
+            | "will"
+            | "want"
+            | "find"
+            | "show"
+            | "my"
+            | "your"
+            | "our"
+            | "their"
+            | "about"
+            | "into"
+            | "over"
+            | "under"
+    )
+}
+
+fn query_tokens(query_lower: &str) -> Vec<String> {
+    query_lower
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| token.chars().count() >= 2 && !is_stopword(token))
+        .map(|token| token.to_string())
+        .collect()
+}
+
+fn make_preview(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= 1500 {
+        text.to_string()
+    } else {
+        let mut preview: String = chars[..1500].iter().collect();
+        preview.push('…');
+        preview
+    }
+}
+
+const IMAGE_LABEL_AUGMENT: &[(&[&str], &str)] = &[
+    (
+        &["car", "vehicle", "automobile"],
+        " auto automobile macchina veicolo auto sportiva auto da corsa",
+    ),
+    (&["dog"], " cane cucciolo"),
+    (&["cat"], " gatto gatta"),
+    (&["pharmacy"], " farmacia medicinale"),
+    (
+        &["receipt", "invoice", "bill"],
+        " ricevuta fattura bolletta scontrino",
+    ),
+    (&["bicycle"], " bicicletta bici"),
+    (&["motorcycle"], " moto motocicletta"),
+    (&["food", "meal"], " cibo pasto"),
+    (&["building", "house"], " edificio palazzo casa"),
+    (&["person"], " persona"),
+    (&["tree"], " albero"),
+    (&["flower"], " fiore"),
+    (&["beach", "sea", "ocean"], " spiaggia mare"),
+    (&["mountain"], " montagna"),
+    (&["street", "road"], " strada"),
+    (&["sign"], " cartello insegna"),
+    (&["text", "document", "paper"], " testo documento carta"),
+    (&["animal"], " animale"),
+];
+
+fn augment_image_text(labels: &str, combined: &str) -> String {
+    let words = word_set(labels);
+    let mut output = combined.to_string();
+    for (triggers, terms) in IMAGE_LABEL_AUGMENT {
+        if words
+            .iter()
+            .any(|word| triggers.iter().any(|trigger| word.contains(trigger)))
+        {
+            output.push_str(terms);
+        }
+    }
+    output
+}
+
+fn make_snippet(text: &str, tokens: &[String], query_lower: &str) -> String {
+    let lower = text.to_lowercase();
+    let mut found: Option<usize> = None;
+    if !query_lower.is_empty() {
+        if let Some(position) = lower.find(query_lower) {
+            found = Some(position);
+        }
+    }
+    for token in tokens {
+        if let Some(position) = lower.find(token.as_str()) {
+            found = Some(match found {
+                Some(current) => current.min(position),
+                None => position,
+            });
+        }
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return String::new();
+    }
+    let char_position = found
+        .map(|byte_position| lower[..byte_position].chars().count())
+        .unwrap_or(0)
+        .min(chars.len());
+    let start = char_position.saturating_sub(60);
+    let end = (start + 220).min(chars.len());
+    let mut snippet = String::new();
+    if start > 0 {
+        snippet.push('…');
+    }
+    snippet.extend(chars[start..end].iter());
+    if end < chars.len() {
+        snippet.push('…');
+    }
+    collapse_whitespace(&snippet)
+}
+
+fn save_index(path: &Path, index: &SearchIndex) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let bytes = bincode::serialize(index).map_err(|error| error.to_string())?;
+    let temporary = path.with_extension("bin.tmp");
+    fs::write(&temporary, bytes).map_err(|error| error.to_string())?;
+    fs::rename(&temporary, path).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn load_index(path: &Path) -> Result<Option<SearchIndex>, String> {
+    match fs::read(path) {
+        Ok(bytes) => bincode::deserialize(&bytes)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn paint_gear(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    use std::f32::consts::TAU;
+
+    let teeth = 8;
+    for index in 0..teeth {
+        let angle = index as f32 / teeth as f32 * TAU;
+        let direction = Vec2::new(angle.cos(), angle.sin());
+        let tangent = Vec2::new(-direction.y, direction.x);
+        let points = vec![
+            center + direction * (radius * 0.62) + tangent * (radius * 0.22),
+            center + direction * radius + tangent * (radius * 0.16),
+            center + direction * radius - tangent * (radius * 0.16),
+            center + direction * (radius * 0.62) - tangent * (radius * 0.22),
+        ];
+        painter.add(egui::Shape::convex_polygon(
+            points,
+            color,
+            egui::Stroke::new(0.0, Color32::TRANSPARENT),
+        ));
+    }
+    painter.circle_filled(center, radius * 0.62, color);
+    painter.circle_filled(center, radius * 0.28, crate::theme::palette().surface);
+}
+
+use egui::{Color32, Pos2, Vec2};

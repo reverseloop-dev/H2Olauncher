@@ -292,6 +292,29 @@ pub fn files_dir() -> Option<String> {
     result.ok()
 }
 
+pub fn external_files_dir() -> Option<String> {
+    let result = with_activity(|env, activity| {
+        let class = bridge_class(env, activity)?;
+        let value = env.call_static_method(
+            &class,
+            "externalFilesDir",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[JValue::Object(activity)],
+        )?;
+        let object = value.l()?;
+        if object.is_null() {
+            return Ok(String::new());
+        }
+        let text = JString::from(object);
+        let dir: String = env.get_string(&text)?.into();
+        Ok(dir)
+    });
+    if let Err(error) = &result {
+        log::warn!("external_files_dir failed: {error}");
+    }
+    result.ok().filter(|value| !value.is_empty())
+}
+
 pub fn insets() -> Option<String> {
     with_activity(|env, activity| {
         let class = bridge_class(env, activity)?;
@@ -331,6 +354,116 @@ pub fn pick_background() {
         )?;
         Ok(())
     });
+}
+
+pub fn has_all_files_access() -> bool {
+    with_activity(|env, activity| {
+        let class = bridge_class(env, activity)?;
+        let value = env.call_static_method(
+            &class,
+            "hasAllFilesAccess",
+            "(Landroid/content/Context;)Z",
+            &[JValue::Object(activity)],
+        )?;
+        Ok(value.z()?)
+    })
+    .unwrap_or(false)
+}
+
+pub fn request_all_files_access() {
+    let result = with_activity(|env, activity| {
+        let class = bridge_class(env, activity)?;
+        env.call_static_method(
+            &class,
+            "requestAllFilesAccess",
+            "(Landroid/content/Context;)V",
+            &[JValue::Object(activity)],
+        )?;
+        Ok(())
+    });
+    if let Err(error) = &result {
+        log::warn!("request_all_files_access failed: {error}");
+    }
+}
+
+pub fn storage_root() -> Option<String> {
+    let result = with_activity(|env, activity| {
+        let class = bridge_class(env, activity)?;
+        let value = env.call_static_method(
+            &class,
+            "storageRoot",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[JValue::Object(activity)],
+        )?;
+        let object = value.l()?;
+        if object.is_null() {
+            return Ok(None);
+        }
+        let text = JString::from(object);
+        let root: String = env.get_string(&text)?.into();
+        Ok(Some(root))
+    });
+    if let Err(error) = &result {
+        log::warn!("storage_root failed: {error}");
+    }
+    result.ok().flatten()
+}
+
+pub fn pick_search_folder() {
+    let result = with_activity(|env, activity| {
+        let class = bridge_class(env, activity)?;
+        env.call_static_method(
+            &class,
+            "pickSearchFolder",
+            "(Landroid/content/Context;)V",
+            &[JValue::Object(activity)],
+        )?;
+        Ok(())
+    });
+    if let Err(error) = &result {
+        log::warn!("pick_search_folder failed: {error}");
+    }
+}
+
+pub fn open_file_folder(path: &str) -> bool {
+    let result = with_activity(|env, activity| {
+        let class = bridge_class(env, activity)?;
+        let path_obj = JObject::from(env.new_string(path)?);
+        let value = env.call_static_method(
+            &class,
+            "openFileFolder",
+            "(Landroid/content/Context;Ljava/lang/String;)Z",
+            &[JValue::Object(activity), JValue::Object(&path_obj)],
+        )?;
+        Ok(value.z()?)
+    });
+    if let Err(error) = &result {
+        log::warn!("open_file_folder failed: {error}");
+    }
+    result.unwrap_or(false)
+}
+
+pub fn take_picked_search_folder() -> Option<String> {
+    let result = with_activity(|env, activity| {
+        let class = bridge_class(env, activity)?;
+        let value = env.call_static_method(
+            &class,
+            "takePickedSearchFolder",
+            "()Ljava/lang/String;",
+            &[],
+        )?;
+        let object = value.l()?;
+        if object.is_null() {
+            return Ok(None);
+        }
+        let text = JString::from(object);
+        let path: String = env.get_string(&text)?.into();
+        Ok(Some(path))
+    });
+    if let Err(error) = &result {
+        log::warn!("take_picked_search_folder failed: {error}");
+    }
+    result.ok().flatten()
 }
 
 pub fn apply_builtin_background(name: &str) -> bool {
@@ -570,78 +703,176 @@ pub fn is_audio_recording() -> Option<bool> {
     .ok()
 }
 
-pub fn transcribe_audio_note(name: &str) -> bool {
+pub fn download_embedding_model() -> bool {
     with_activity(|env, activity| {
         let class = bridge_class(env, activity)?;
-        let name_obj = JObject::from(env.new_string(name)?);
         let value = env.call_static_method(
             &class,
-            "transcribeAudioNote",
-            "(Landroid/content/Context;Ljava/lang/String;)Z",
-            &[JValue::Object(activity), JValue::Object(&name_obj)],
+            "downloadEmbeddingModel",
+            "(Landroid/content/Context;)Z",
+            &[JValue::Object(activity)],
         )?;
         Ok(value.z()?)
     })
     .unwrap_or(false)
 }
 
-pub fn speech_transcription_state() -> Option<i32> {
-    with_activity(|env, activity| {
-        let class = bridge_class(env, activity)?;
-        let value = env.call_static_method(&class, "speechTranscriptionState", "()I", &[])?;
-        Ok(value.i()?)
-    })
-    .ok()
-}
-
-pub fn speech_transcription_result() -> Option<String> {
-    with_activity(|env, activity| {
+pub fn start_dictation_pcm() -> Option<String> {
+    let result = with_activity(|env, activity| {
         let class = bridge_class(env, activity)?;
         let value = env.call_static_method(
             &class,
-            "transcriptionResult",
+            "startDictationPcm",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[JValue::Object(activity)],
+        )?;
+        let object = value.l()?;
+        if object.is_null() {
+            return Ok(String::new());
+        }
+        let text = JString::from(object);
+        let name: String = env.get_string(&text)?.into();
+        Ok(name)
+    });
+    if let Err(error) = &result {
+        log::warn!("start_dictation_pcm failed: {error}");
+    }
+    result.ok().filter(|value| !value.is_empty())
+}
+
+pub fn stop_dictation_pcm() -> Option<String> {
+    let result = with_activity(|env, activity| {
+        let class = bridge_class(env, activity)?;
+        let value = env.call_static_method(
+            &class,
+            "stopDictationPcm",
             "()Ljava/lang/String;",
             &[],
         )?;
         let object = value.l()?;
         if object.is_null() {
-            return Ok(None);
+            return Ok(String::new());
         }
         let text = JString::from(object);
-        let value: String = env.get_string(&text)?.into();
-        Ok(Some(value))
-    })
-    .ok()
-    .flatten()
+        let name: String = env.get_string(&text)?.into();
+        Ok(name)
+    });
+    if let Err(error) = &result {
+        log::warn!("stop_dictation_pcm failed: {error}");
+    }
+    result.ok().filter(|value| !value.is_empty())
 }
 
-pub fn speech_transcription_error() -> Option<String> {
-    with_activity(|env, activity| {
+pub fn set_system_bars_light(light: bool) {
+    let result = with_activity(|env, activity| {
         let class = bridge_class(env, activity)?;
-        let value = env.call_static_method(
+        env.call_static_method(
             &class,
-            "transcriptionError",
-            "()Ljava/lang/String;",
-            &[],
+            "setSystemBarsLight",
+            "(Landroid/content/Context;Z)V",
+            &[JValue::Object(activity), JValue::Bool(light as u8)],
         )?;
-        let object = value.l()?;
-        if object.is_null() {
-            return Ok(None);
-        }
-        let text = JString::from(object);
-        let value: String = env.get_string(&text)?.into();
-        Ok(Some(value))
-    })
-    .ok()
-    .flatten()
-}
-
-pub fn clear_transcription() {
-    let _ = with_activity(|env, activity| {
-        let class = bridge_class(env, activity)?;
-        env.call_static_method(&class, "clearTranscription", "()V", &[])?;
         Ok(())
     });
+    if let Err(error) = &result {
+        log::warn!("set_system_bars_light failed: {error}");
+    }
+}
+
+pub fn analyze_image(path: &str) -> Option<String> {
+    let result = with_activity_capacity(128, |env, activity| {
+        let class = bridge_class(env, activity)?;
+        let path_obj = JObject::from(env.new_string(path)?);
+        let value = env.call_static_method(
+            &class,
+            "analyzeImage",
+            "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+            &[JValue::Object(activity), JValue::Object(&path_obj)],
+        )?;
+        let object = value.l()?;
+        if object.is_null() {
+            return Ok(None);
+        }
+        let text = JString::from(object);
+        let analysis: String = env.get_string(&text)?.into();
+        Ok(Some(analysis))
+    });
+    if let Err(error) = &result {
+        log::warn!("analyze_image failed: {error}");
+    }
+    result.ok().flatten()
+}
+
+pub fn ensure_whisper_model() -> Option<String> {
+    let result = with_activity(|env, activity| {
+        let class = bridge_class(env, activity)?;
+        let value = env.call_static_method(
+            &class,
+            "ensureWhisperModel",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[JValue::Object(activity)],
+        )?;
+        let object = value.l()?;
+        if object.is_null() {
+            return Ok(String::new());
+        }
+        let text = JString::from(object);
+        let path: String = env.get_string(&text)?.into();
+        Ok(path)
+    });
+    if let Err(error) = &result {
+        log::warn!("ensure_whisper_model failed: {error}");
+    }
+    result.ok().filter(|value| !value.is_empty())
+}
+
+pub fn audio_note_pcm(name: &str) -> Option<Vec<u8>> {
+    let result = with_activity_capacity(256, |env, activity| {
+        let class = bridge_class(env, activity)?;
+        let name_obj = JObject::from(env.new_string(name)?);
+        let value = env.call_static_method(
+            &class,
+            "audioNotePcm",
+            "(Landroid/content/Context;Ljava/lang/String;)[B",
+            &[JValue::Object(activity), JValue::Object(&name_obj)],
+        )?;
+        let object = value.l()?;
+        if object.is_null() {
+            return Ok(None);
+        }
+        let array = JByteArray::from(object);
+        let length = env.get_array_length(&array)? as usize;
+        let mut buffer = vec![0i8; length];
+        env.get_byte_array_region(&array, 0, &mut buffer)?;
+        Ok(Some(buffer.into_iter().map(|byte| byte as u8).collect()))
+    });
+    if let Err(error) = &result {
+        log::warn!("audio_note_pcm failed: {error}");
+    }
+    result.ok().flatten()
+}
+
+pub fn ensure_tinyasr_dir() -> Option<String> {
+    let result = with_activity(|env, activity| {
+        let class = bridge_class(env, activity)?;
+        let value = env.call_static_method(
+            &class,
+            "ensureTinyAsr",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[JValue::Object(activity)],
+        )?;
+        let object = value.l()?;
+        if object.is_null() {
+            return Ok(String::new());
+        }
+        let text = JString::from(object);
+        let dir: String = env.get_string(&text)?.into();
+        Ok(dir)
+    });
+    if let Err(error) = &result {
+        log::warn!("ensure_tinyasr_dir failed: {error}");
+    }
+    result.ok().filter(|value| !value.is_empty())
 }
 
 pub fn delete_audio_note(name: &str) -> bool {

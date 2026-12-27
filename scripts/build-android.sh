@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Build H2O Launcher: Rust native libraries + signed release APK.
-# Requires: rustup Android targets, cargo-ndk, Android SDK + NDK 27.2, JDK 21.
+# Requires: rustup Android targets, cargo-ndk, CMake 3.x (or portable target/cmake), Android SDK + NDK 27.2, JDK 21.
 # Signing: export H2O_STORE_PASSWORD (and optionally H2O_KEYSTORE / H2O_KEY_ALIAS / H2O_KEY_PASSWORD).
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -40,21 +40,53 @@ fi
 export H2O_KEYSTORE="${H2O_KEYSTORE:-$ROOT/keystore/h2o-release.jks}"
 export H2O_KEY_ALIAS="${H2O_KEY_ALIAS:-h2o}"
 
-echo "==> Rust native libraries"
-cargo ndk \
-  --platform 26 \
-  -t arm64-v8a \
-  -t armeabi-v7a \
-  -t x86 \
-  -t x86_64 \
-  -o app/src/main/jniLibs \
-  build --release
+if [ -z "${CMAKE:-}" ]; then
+  for candidate in "$ROOT"/target/cmake/*/bin/cmake; do
+    if [ -x "$candidate" ]; then
+      CMAKE="$candidate"
+      break
+    fi
+  done
+fi
+export CMAKE="${CMAKE:-cmake}"
+export WHISPER_DONT_GENERATE_BINDINGS=1
+export ANDROID_PLATFORM=android-26
+TOOLCHAIN_WRAPPER="$ROOT/target/android-toolchain-wrapper/android.toolchain.cmake"
+mkdir -p "$(dirname "$TOOLCHAIN_WRAPPER")"
+cat > "$TOOLCHAIN_WRAPPER" <<'CMAKE'
+if(DEFINED ENV{ANDROID_ABI})
+  set(ANDROID_ABI "$ENV{ANDROID_ABI}")
+endif()
+if(DEFINED ENV{ANDROID_PLATFORM})
+  set(ANDROID_PLATFORM "$ENV{ANDROID_PLATFORM}")
+endif()
+include("$ENV{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake")
+CMAKE
+export CMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_WRAPPER"
+
+echo "==> Rust native libraries (CMake: $CMAKE)"
+rm -rf app/src/main/jniLibs
+for abi in arm64-v8a x86_64; do
+  case "$abi" in
+    arm64-v8a) triple=aarch64-linux-android ;;
+    x86_64) triple=x86_64-linux-android ;;
+  esac
+  ANDROID_ABI="$abi" \
+    cargo ndk \
+    --platform 26 \
+    -t "$abi" \
+    -o app/src/main/jniLibs \
+    build --release
+  mkdir -p "app/src/main/jniLibs/$abi"
+  cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$triple/libc++_shared.so" \
+    "app/src/main/jniLibs/$abi/libc++_shared.so"
+done
 
 echo "==> Android APK"
 ./gradlew assembleRelease --no-daemon
 
 mkdir -p dist
-OUT="dist/h2o-launcher-0.2.0-alpha41-universal.apk"
+OUT="dist/h2o-launcher-1.0-universal.apk"
 cp app/build/outputs/apk/release/app-release.apk "$OUT"
 
 APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"

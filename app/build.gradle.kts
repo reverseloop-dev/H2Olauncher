@@ -35,8 +35,8 @@ android {
         applicationId = "com.h2o.launcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 41
-        versionName = "0.2.0-alpha41"
+        versionCode = 100
+        versionName = "1.0"
     }
 
     signingConfigs {
@@ -79,8 +79,11 @@ android {
 }
 
 dependencies {
-    implementation("com.alphacephei:vosk-android:0.3.47")
+    implementation("com.google.mlkit:image-labeling:17.0.9")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.android.gms:play-services-tasks:18.2.0")
 }
+
 
 if (!signingReady) {
     tasks.matching { it.name.contains("Release") }.configureEach {

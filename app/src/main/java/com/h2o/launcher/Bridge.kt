@@ -16,37 +16,54 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.media.AudioAttributes
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.TrafficStats
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Debug
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.StatFs
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
+import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsController
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.label.ImageLabeler
+import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.net.HttpURLConnection
+import java.net.URL
 import org.json.JSONArray
 import org.json.JSONObject
-import org.vosk.Model
-import org.vosk.Recognizer
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.text.Collator
 import java.text.Normalizer
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * Minimal platform bridge called from Rust through JNI.
@@ -58,15 +75,22 @@ object Bridge {
     @Volatile private var homeRequests = 0L
     private var recorder: MediaRecorder? = null
     private var recorderFile: File? = null
+    private var dictationRecorder: AudioRecord? = null
+    private var dictationThread: Thread? = null
+    private var dictationStream: FileOutputStream? = null
+    private var dictationFile: File? = null
+    @Volatile private var dictationActive = false
+    private val dictationLock = Any()
+    private var dictationPcmName: String? = null
+    private val analyzeLock = Any()
+    @Volatile private var imageLabeler: ImageLabeler? = null
+    @Volatile private var textRecognizer: TextRecognizer? = null
     private var player: MediaPlayer? = null
     private var playingName: String? = null
     private var preparingName: String? = null
-    @Volatile private var transcriptionStatus = 0
-    @Volatile private var transcriptionText = ""
-    @Volatile private var transcriptionError: String? = null
-    private var voskModel: Model? = null
-    private val voskLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val searchFolderLock = Any()
+    private var pickedSearchFolder: String? = null
 
     @JvmStatic
     fun loadApps(context: Context): String {
@@ -231,6 +255,160 @@ object Bridge {
     }
 
     @JvmStatic
+    fun hasAllFilesAccess(context: Context): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+    }.getOrDefault(false)
+
+    @JvmStatic
+    fun requestAllFilesAccess(context: Context) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:${context.packageName}"),
+                )
+                val activity = context as? Activity
+                if (activity != null) {
+                    activity.startActivity(intent)
+                } else {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                }
+            } else {
+                (context as? Activity)?.requestPermissions(
+                    arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE),
+                    5002,
+                )
+            }
+        }.onFailure { error ->
+            Log.w(TAG, "requestAllFilesAccess failed", error)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    val fallback =
+                        Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                    val activity = context as? Activity
+                    if (activity != null) {
+                        activity.startActivity(fallback)
+                    } else {
+                        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(fallback)
+                    }
+                }.onFailure { Log.w(TAG, "requestAllFilesAccess fallback failed", it) }
+            }
+        }
+    }
+
+    @JvmStatic
+    fun storageRoot(context: Context): String = runCatching {
+        Environment.getExternalStorageDirectory().absolutePath
+    }.getOrElse { "/storage/emulated/0" }
+
+    @JvmStatic
+    fun pickSearchFolder(context: Context) {
+        val activity = context as? Activity ?: return
+        runCatching {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                )
+            }
+            activity.startActivityForResult(intent, MainActivity.REQUEST_SEARCH_FOLDER)
+        }.onFailure {
+            Log.w(TAG, "pickSearchFolder failed", it)
+            setPickedSearchFolder("")
+        }
+    }
+
+    @JvmStatic
+    fun takePickedSearchFolder(): String? = synchronized(searchFolderLock) {
+        val value = pickedSearchFolder
+        pickedSearchFolder = null
+        value
+    }
+
+    @JvmStatic
+    fun setPickedSearchFolderFromUri(context: Context, uri: Uri?) {
+        if (uri == null) {
+            setPickedSearchFolder("")
+            return
+        }
+        val path = runCatching {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }.onFailure { Log.w(TAG, "takePersistableUriPermission failed", it) }
+            val treeId = DocumentsContract.getTreeDocumentId(uri)
+            val parts = treeId.split(':', limit = 2)
+            val volume = parts[0]
+            val rel = if (parts.size > 1) parts[1] else ""
+            val base = if (volume.equals("primary", ignoreCase = true)) {
+                Environment.getExternalStorageDirectory()
+            } else {
+                File("/storage", volume)
+            }
+            val candidate = if (rel.isEmpty()) base else File(base, rel)
+            if (candidate.isDirectory) candidate.absolutePath else ""
+        }.getOrElse {
+            Log.w(TAG, "setPickedSearchFolderFromUri failed", it)
+            ""
+        }
+        setPickedSearchFolder(path)
+    }
+
+    private fun setPickedSearchFolder(value: String) {
+        synchronized(searchFolderLock) {
+            pickedSearchFolder = value
+        }
+    }
+
+    @JvmStatic
+    fun openFileFolder(context: Context, path: String): Boolean = runCatching {
+        val parent = File(path).parentFile ?: return@runCatching false
+        val parentPath = parent.absolutePath
+        val externalRoot = Environment.getExternalStorageDirectory().absolutePath
+        val docId = when {
+            parentPath.startsWith(externalRoot) -> {
+                val rel = parentPath.removePrefix(externalRoot).trimStart('/')
+                if (rel.isEmpty()) "primary:" else "primary:$rel"
+            }
+            parentPath.startsWith("/storage/") -> {
+                val rel = parentPath.removePrefix("/storage/").trimStart('/')
+                val parts = rel.split('/', limit = 2)
+                val volume = parts.getOrNull(0).orEmpty()
+                if (volume.isEmpty()) return@runCatching false
+                val sub = parts.getOrNull(1).orEmpty()
+                if (sub.isEmpty()) "$volume:" else "$volume:$sub"
+            }
+            else -> return@runCatching false
+        }
+        val uri = DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            docId,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(
+            uri,
+            DocumentsContract.Document.MIME_TYPE_DIR,
+        )
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (context !is Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrElse {
+        Log.w(TAG, "openFileFolder failed", it)
+        false
+    }
+
+    @JvmStatic
     fun customBackground(context: Context): ByteArray? =
         runCatching {
             java.io.File(context.filesDir, "background.img").readBytes()
@@ -289,11 +467,14 @@ object Bridge {
     }
 
     private val builtinWallpapers = setOf(
-        "acqua.jpg",
-        "arcobaleno.jpg",
         "mare.jpg",
         "spiaggia.jpg",
         "tramonto.jpg",
+        "tema_rosso.jpg",
+        "tema_blu.jpg",
+        "tema_verde.jpg",
+        "ink_paper_1.jpg",
+        "ink_paper_2.jpg",
     )
 
     private var cpuLastTotal = 0L
@@ -401,10 +582,20 @@ object Bridge {
             val policy = app.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
             val admin = ComponentName(app, H2ODeviceAdmin::class.java)
             val active = policy.isAdminActive(admin)
+            val controllable = canControlCamera(app, policy, admin)
             result.put("cameraAdmin", active)
-            result.put("cameraDisabled", if (active) policy.getCameraDisabled(admin) else false)
+            result.put("cameraControllable", controllable)
+            result.put(
+                "cameraDisabled",
+                if (controllable) {
+                    runCatching { policy.getCameraDisabled(admin) }.getOrDefault(false)
+                } else {
+                    false
+                },
+            )
         }.onFailure {
             result.put("cameraAdmin", false)
+            result.put("cameraControllable", false)
             result.put("cameraDisabled", false)
         }
 
@@ -495,12 +686,30 @@ object Bridge {
         }
     }
 
+    private fun canControlCamera(
+        app: Context,
+        policy: DevicePolicyManager,
+        admin: ComponentName,
+    ): Boolean = runCatching {
+        policy.isDeviceOwnerApp(app.packageName) ||
+            policy.isProfileOwnerApp(app.packageName) ||
+            (
+                Build.VERSION.SDK_INT >= 34 &&
+                    app.checkSelfPermission("android.permission.MANAGE_DEVICE_POLICY_CAMERA") ==
+                    PackageManager.PERMISSION_GRANTED
+                ) ||
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && policy.isAdminActive(admin))
+    }.getOrDefault(false)
+
     @JvmStatic
     fun setCameraDisabled(context: Context, disabled: Boolean): Boolean {
         val app = context.applicationContext
         val policy = app.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = ComponentName(app, H2ODeviceAdmin::class.java)
-        if (!policy.isAdminActive(admin)) return false
+        val allowed = runCatching {
+            policy.isAdminActive(admin) && canControlCamera(app, policy, admin)
+        }.getOrDefault(false)
+        if (!allowed) return false
         return runCatching {
             policy.setCameraDisabled(admin, disabled)
             policy.getCameraDisabled(admin) == disabled
@@ -579,77 +788,424 @@ object Bridge {
     }
 
     @JvmStatic
-    fun transcribeAudioNote(context: Context, name: String): Boolean {
-        if (transcriptionStatus == 1) return false
+    fun audioNotePcm(context: Context, name: String): ByteArray? {
         val app = context.applicationContext
         val file = File(app.filesDir, "notes/$name")
-        if (!file.exists() || file.length() == 0L) {
-            transcriptionStatus = 3
-            transcriptionError = "File audio non valido"
-            return false
+        if (!file.exists() || file.length() == 0L) return null
+        if (file.length() > 30L * 1024 * 1024) return null
+        return runCatching {
+            val pcm = decodeToPcm16k(file)
+            val out = ByteArray(pcm.size * 2)
+            for (index in pcm.indices) {
+                val value = pcm[index].toInt()
+                out[index * 2] = (value and 0xFF).toByte()
+                out[index * 2 + 1] = ((value shr 8) and 0xFF).toByte()
+            }
+            out
+        }.getOrElse {
+            Log.e(TAG, "audioNotePcm failed", it)
+            null
         }
+    }
 
-        transcriptionStatus = 1
-        transcriptionText = ""
-        transcriptionError = null
-        Thread {
-            var recognizer: Recognizer? = null
-            try {
-                val model = ensureVoskModel(app)
-                recognizer = Recognizer(model, 16_000.0f)
-                val pcm = decodeToPcm16k(file)
-                val buffer = ShortArray(4096)
-                var offset = 0
-                while (offset < pcm.size && transcriptionStatus == 1) {
-                    val count = minOf(buffer.size, pcm.size - offset)
-                    System.arraycopy(pcm, offset, buffer, 0, count)
-                    recognizer.acceptWaveForm(buffer, count)
-                    offset += count
+    private val tinyAsrLock = Any()
+
+    @JvmStatic
+    fun ensureTinyAsr(context: Context): String? {
+        val app = context.applicationContext
+        val dir = File(app.filesDir, "tinyasr")
+        return try {
+            dir.mkdirs()
+            synchronized(tinyAsrLock) {
+                val assets = listOf(
+                    "en-es-it-pt.tzf",
+                    "silero_vad.onnx",
+                    "tinypar.tpar",
+                )
+                for (asset in assets) {
+                    val target = File(dir, asset)
+                    if (target.exists() && target.length() > 0L) continue
+                    val temp = File(dir, asset + ".part")
+                    app.assets.open("tinyasr/$asset").use { input ->
+                        temp.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    if (temp.length() > 0L) {
+                        if (target.exists()) target.delete()
+                        if (!temp.renameTo(target)) {
+                            temp.delete()
+                            throw IllegalStateException("Rinomina $asset non riuscita")
+                        }
+                    } else {
+                        temp.delete()
+                    }
                 }
-                if (transcriptionStatus == 1) {
-                    val text = JSONObject(recognizer.finalResult)
-                        .optString("text", "")
-                        .trim()
-                    transcriptionText = text
-                    finishTranscription(if (text.isBlank()) 3 else 2)
+            }
+            dir.absolutePath
+        } catch (error: Throwable) {
+            Log.e(TAG, "ensureTinyAsr failed", error)
+            null
+        }
+    }
+
+    private val embeddingModelLock = Any()
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(65536)
+            while (true) {
+                val count = input.read(buffer)
+                if (count <= 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    @JvmStatic
+    fun downloadEmbeddingModel(context: Context): Boolean {
+        val base = context.getExternalFilesDir(null) ?: return false
+        val dir = File(base, "search/model")
+        val files = listOf(
+            Triple(
+                "model_quantized.onnx",
+                "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/onnx/model_quantized.onnx",
+                "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
+            ),
+            Triple(
+                "tokenizer.json",
+                "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/tokenizer.json",
+                "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+            ),
+            Triple(
+                "config.json",
+                "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/config.json",
+                "cb99455288675345e1a4f411438d5d0adbba5fbd3a67ea4fb03c015433b996c1",
+            ),
+            Triple(
+                "tokenizer_config.json",
+                "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/tokenizer_config.json",
+                "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b",
+            ),
+            Triple(
+                "special_tokens_map.json",
+                "https://huggingface.co/Xenova/multilingual-e5-small/resolve/main/special_tokens_map.json",
+                "d05497f1da52c5e09554c0cd874037a083e1dc1b9cfd48034d1c717f1afc07a7",
+            ),
+        )
+        return try {
+            dir.mkdirs()
+            synchronized(embeddingModelLock) {
+                for ((name, url, expected) in files) {
+                    val target = File(dir, name)
+                    if (target.exists() && sha256(target) == expected) continue
+                    val part = File(dir, name + ".part")
+                    part.delete()
+                    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = true
+                        connectTimeout = 20000
+                        readTimeout = 30000
+                        setRequestProperty("Accept", "*/*")
+                    }
+                    try {
+                        connection.inputStream.use { input ->
+                            part.outputStream().use { output ->
+                                val buffer = ByteArray(65536)
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count <= 0) break
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                        }
+                    } finally {
+                        connection.disconnect()
+                    }
+                    val actual = sha256(part)
+                    if (actual != expected) {
+                        part.delete()
+                        Log.e(TAG, "downloadEmbeddingModel checksum mismatch for $name: $actual")
+                        return@synchronized false
+                    }
+                    if (target.exists()) target.delete()
+                    if (!part.renameTo(target)) {
+                        part.delete()
+                        Log.e(TAG, "downloadEmbeddingModel rename failed for $name")
+                        return@synchronized false
+                    }
                 }
+                true
+            }
+        } catch (error: Throwable) {
+            Log.e(TAG, "downloadEmbeddingModel failed", error)
+            false
+        }
+    }
+
+    private val whisperModelLock = Any()
+
+    @JvmStatic
+    fun ensureWhisperModel(context: Context): String? {
+        val base = context.getExternalFilesDir(null) ?: return null
+        val dir = File(base, "whisper")
+        val target = File(dir, "ggml-base-q5_1.bin")
+        val expected = "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
+        val url =
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin"
+        return try {
+            dir.mkdirs()
+            File(dir, "ggml-small-q5_1.bin").delete()
+            synchronized(whisperModelLock) {
+                if (target.exists() && sha256(target) == expected) {
+                    return@synchronized target.absolutePath
+                }
+                if (target.exists()) target.delete()
+                val part = File(dir, target.name + ".part")
+                part.delete()
+                val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 30000
+                    readTimeout = 60000
+                    setRequestProperty("Accept", "*/*")
+                    setRequestProperty("User-Agent", "H2O-Launcher")
+                }
+                try {
+                    connection.inputStream.use { input ->
+                        part.outputStream().use { output ->
+                            val buffer = ByteArray(65536)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count <= 0) break
+                                output.write(buffer, 0, count)
+                            }
+                        }
+                    }
+                } finally {
+                    connection.disconnect()
+                }
+                val actual = sha256(part)
+                if (actual != expected) {
+                    part.delete()
+                    Log.e(TAG, "ensureWhisperModel checksum mismatch: $actual")
+                    return@synchronized null
+                }
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) {
+                    part.delete()
+                    Log.e(TAG, "ensureWhisperModel rename failed")
+                    return@synchronized null
+                }
+                target.absolutePath
+            }
+        } catch (error: Throwable) {
+            Log.e(TAG, "ensureWhisperModel failed", error)
+            null
+        }
+    }
+
+    @JvmStatic
+    fun startDictationPcm(context: Context): String? {
+        val app = context.applicationContext
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            (context as? Activity)?.requestPermissions(
+                arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                5001,
+            )
+            return null
+        }
+        synchronized(dictationLock) {
+            if (dictationActive || dictationRecorder != null) return null
+            var recorder: AudioRecord? = null
+            var stream: FileOutputStream? = null
+            var file: File? = null
+            return try {
+                val minBuffer = AudioRecord.getMinBufferSize(
+                    16_000,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                )
+                val bufferSize = maxOf(4096, if (minBuffer > 0) minBuffer * 2 else 4096)
+                val createdRecorder = AudioRecord(
+                    android.media.MediaRecorder.AudioSource.MIC,
+                    16_000,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize,
+                )
+                recorder = createdRecorder
+                if (createdRecorder.state != AudioRecord.STATE_INITIALIZED) {
+                    createdRecorder.release()
+                    return null
+                }
+                val notesDir = File(app.filesDir, "notes")
+                notesDir.mkdirs()
+                val name = "dict_${System.currentTimeMillis()}.pcm"
+                val createdFile = File(notesDir, name)
+                file = createdFile
+                val createdStream = FileOutputStream(createdFile)
+                stream = createdStream
+                createdRecorder.startRecording()
+                val activeRecorder = createdRecorder
+                val activeStream = createdStream
+                dictationRecorder = activeRecorder
+                dictationStream = activeStream
+                dictationFile = file
+                dictationPcmName = name
+                dictationActive = true
+                val thread = Thread {
+                    val shortBuffer = ShortArray(1600)
+                    val byteBuffer = ByteArray(3200)
+                    try {
+                        while (dictationActive) {
+                            val count = activeRecorder.read(shortBuffer, 0, shortBuffer.size)
+                            if (count <= 0) {
+                                if (!dictationActive) break
+                                continue
+                            }
+                            for (index in 0 until count) {
+                                val value = shortBuffer[index].toInt()
+                                byteBuffer[index * 2] = (value and 0xFF).toByte()
+                                byteBuffer[index * 2 + 1] = ((value shr 8) and 0xFF).toByte()
+                            }
+                            activeStream.write(byteBuffer, 0, count * 2)
+                            activeStream.flush()
+                        }
+                    } catch (error: Throwable) {
+                        Log.e(TAG, "dictation pcm read failed", error)
+                    }
+                }
+                thread.name = "dictation-pcm"
+                dictationThread = thread
+                thread.start()
+                name
             } catch (error: Throwable) {
-                Log.e(TAG, "transcribeAudioNote failed", error)
-                transcriptionError = "Trascrizione non riuscita: ${error.message ?: "errore"}"
-                finishTranscription(3)
-            } finally {
-                runCatching { recognizer?.close() }
+                Log.e(TAG, "startDictationPcm failed", error)
+                runCatching { recorder?.release() }
+                runCatching { stream?.close() }
+                runCatching { file?.delete() }
+                dictationRecorder = null
+                dictationThread = null
+                dictationStream = null
+                dictationFile = null
+                dictationPcmName = null
+                dictationActive = false
+                null
             }
-        }.start()
-        return true
-    }
-
-    private fun ensureVoskModel(context: Context): Model {
-        synchronized(voskLock) {
-            voskModel?.let { return it }
-            val target = File(context.filesDir, "vosk-model-it")
-            if (!File(target, "am/final.mdl").exists()) {
-                target.deleteRecursively()
-                copyAssetDir(context, "model-it", target)
-            }
-            val model = Model(target.absolutePath)
-            voskModel = model
-            return model
         }
     }
 
-    private fun copyAssetDir(context: Context, assetPath: String, target: File) {
-        val children = context.assets.list(assetPath) ?: emptyArray()
-        if (children.isEmpty()) {
-            target.parentFile?.mkdirs()
-            context.assets.open(assetPath).use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
+    @JvmStatic
+    fun stopDictationPcm(): String? {
+        synchronized(dictationLock) {
+            val recorder = dictationRecorder
+            val thread = dictationThread
+            val stream = dictationStream
+            val file = dictationFile
+            val name = dictationPcmName
+            if (recorder == null && thread == null && stream == null) return null
+            dictationActive = false
+            runCatching { recorder?.stop() }
+            if (thread != null && thread !== Thread.currentThread()) {
+                runCatching { thread.join(1500) }
             }
-            return
+            runCatching { recorder?.release() }
+            runCatching { stream?.close() }
+            dictationRecorder = null
+            dictationThread = null
+            dictationStream = null
+            dictationFile = null
+            dictationPcmName = null
+            dictationActive = false
+            return if (file != null && file.exists()) name else null
         }
-        target.mkdirs()
-        for (child in children) {
-            copyAssetDir(context, "$assetPath/$child", File(target, child))
+    }
+
+    @JvmStatic
+    fun setSystemBarsLight(context: Context, light: Boolean) {
+        val activity = context as? Activity ?: return
+        runCatching {
+            val window = activity.window
+            if (Build.VERSION.SDK_INT >= 30) {
+                val controller = window.insetsController ?: return@runCatching
+                val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                controller.setSystemBarsAppearance(if (light) mask else 0, mask)
+            } else {
+                @Suppress("DEPRECATION")
+                val flags = if (light) {
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                        View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                } else {
+                    0
+                }
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = flags
+            }
+        }.onFailure {
+            Log.w(TAG, "setSystemBarsLight failed", it)
+        }
+    }
+
+    @JvmStatic
+    fun analyzeImage(context: Context, path: String): String? {
+        val original = runCatching { BitmapFactory.decodeFile(path) }.getOrNull() ?: return null
+        var bitmap = original
+        return try {
+            val maxSide = maxOf(original.width, original.height)
+            if (maxSide > 1024) {
+                val scale = 1024.0 / maxSide
+                val width = (original.width * scale).toInt().coerceAtLeast(1)
+                val height = (original.height * scale).toInt().coerceAtLeast(1)
+                bitmap = Bitmap.createScaledBitmap(original, width, height, true)
+            }
+            val input = InputImage.fromBitmap(bitmap, 0)
+            val width = bitmap.width
+            val height = bitmap.height
+            synchronized(analyzeLock) {
+                val labels = runCatching {
+                    val labeler = imageLabeler ?: ImageLabeling.getClient(
+                        ImageLabelerOptions.Builder()
+                            .setConfidenceThreshold(0.35f)
+                            .build(),
+                    ).also { imageLabeler = it }
+                    val result = Tasks.await(labeler.process(input), 30, TimeUnit.SECONDS)
+                    result
+                        .sortedByDescending { it.confidence }
+                        .map { it.text }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .joinToString(", ")
+                }.getOrElse {
+                    Log.e(TAG, "image labeling failed", it)
+                    ""
+                }
+                val ocr = runCatching {
+                    val recognizer = textRecognizer ?: TextRecognition.getClient(
+                        TextRecognizerOptions.DEFAULT_OPTIONS,
+                    ).also { textRecognizer = it }
+                    val result = Tasks.await(recognizer.process(input), 30, TimeUnit.SECONDS)
+                    result.text.take(4000)
+                }.getOrElse {
+                    Log.e(TAG, "text recognition failed", it)
+                    ""
+                }
+                JSONObject()
+                    .put("labels", labels)
+                    .put("ocr", ocr)
+                    .put("width", width)
+                    .put("height", height)
+                    .toString()
+            }
+        } catch (error: Throwable) {
+            Log.e(TAG, "analyzeImage failed", error)
+            null
+        } finally {
+            if (bitmap !== original) runCatching { bitmap.recycle() }
+            runCatching { original.recycle() }
         }
     }
 
@@ -769,33 +1325,12 @@ object Bridge {
         return out
     }
 
-    private fun finishTranscription(state: Int) {
-        transcriptionStatus = if (state == 2 && transcriptionText.isBlank()) 3 else state
-        if (transcriptionStatus == 3 && transcriptionError == null) {
-            transcriptionError = "Trascrizione vuota"
-        }
-    }
-
-    @JvmStatic
-    fun speechTranscriptionState(): Int = transcriptionStatus
-
-    @JvmStatic
-    fun transcriptionResult(): String? =
-        if (transcriptionStatus == 2) transcriptionText else null
-
-    @JvmStatic
-    fun transcriptionError(): String? =
-        if (transcriptionStatus == 3) transcriptionError else null
-
-    @JvmStatic
-    fun clearTranscription() {
-        transcriptionStatus = 0
-        transcriptionText = ""
-        transcriptionError = null
-    }
-
     @JvmStatic
     fun filesDir(context: Context): String = context.filesDir.absolutePath
+
+    @JvmStatic
+    fun externalFilesDir(context: Context): String? =
+        context.getExternalFilesDir(null)?.absolutePath
 
     @JvmStatic
     fun requestHome() {

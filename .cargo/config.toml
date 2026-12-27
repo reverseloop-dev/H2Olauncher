@@ -1,3 +1,6 @@
+[env]
+WHISPER_DONT_GENERATE_BINDINGS = "1"
+
 [target.aarch64-linux-android]
 rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
 

@@ -23,7 +23,6 @@ class MainActivity : NativeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.i(TAG, "onCreate")
-        Bridge.removeH2OAdminIfActive(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -80,6 +79,11 @@ class MainActivity : NativeActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_SEARCH_FOLDER) {
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            Bridge.setPickedSearchFolderFromUri(this, uri)
+            return
+        }
         if (requestCode != REQUEST_BACKGROUND) return
         if (resultCode != RESULT_OK) {
             Bridge.requestHome()
@@ -154,6 +158,7 @@ class MainActivity : NativeActivity() {
     companion object {
         private const val TAG = "H2O"
         const val REQUEST_BACKGROUND = 4242
+        const val REQUEST_SEARCH_FOLDER = 4243
 
         init {
             runCatching { System.loadLibrary("h2o") }
