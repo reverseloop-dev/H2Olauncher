@@ -114,9 +114,20 @@ Le impostazioni sono organizzate in **schede per pagina** e mostrano descrizioni
 
 La ricerca è **locale e privata**: foto, documenti, post-it e trascrizioni delle note audio vengono analizzati e cercati sul dispositivo, non caricati online. Una ricerca può trovare immagini tramite etichette visive e testo OCR, e documenti, post-it e note audio tramite significato e corrispondenze lessicali.
 
-I risultati sono **colorati per categoria**: **giallo per i post-it**, **blu per le note audio**; foto e documenti mantengono la scheda del tema. Toccando un risultato **post-it** si apre direttamente il post-it originale; toccando un risultato **nota audio** si apre la nota audio originale. Per foto e documenti si apre l’anteprima con **Apri cartella**.
+> [!IMPORTANT]
+> **La ricerca di H2O sfrutta due modelli locali complementari: uno visivo e uno semantico.**
+>
+> - **Modello visivo on-device (ML Kit)**: per le foto riconosce oggetti e scene (etichette `Vehicle`/`Car`, ecc.) e legge il testo con OCR, arricchendo i risultati in italiano.
+> - **Modello semantico locale (`multilingual-e5-small`) + ricerca lessicale**: per documenti, testi, post-it e trascrizioni cerca per significato, non solo per parole esatte.
+>
+> Per esempio, la query **`auto`** restituisce due risultati distinti:
+>
+> - **`foto_1`** → la foto di un’auto rossa trovata dal modello visivo on-device tramite etichette/scene ML Kit (`Vehicle`/`Car`) e arricchimento in italiano;
+> - **`sms_export`** → un messaggio di testo che ricorda “domani scade il bollo auto…” trovato con ricerca semantica e lessicale.
+>
+> Sono due fonti diverse che corrispondono a “auto”: **la foto non raffigura un bollo auto**. Altri esempi: **`auto che corre`** per una foto; **`farmacia`**, **`bolletta luce`** e **`contratto affitto`** per documenti e testi.
 
-Per esempio, la query **`auto`** restituisce due risultati distinti: **`foto_1`**, la foto di un’auto rossa riconosciuta dal modello visivo on-device tramite etichette/scene ML Kit (`Vehicle`/`Car`) e arricchimento in italiano; e **`sms_export`**, un messaggio di testo che ricorda “domani scade il bollo auto…” trovato con ricerca semantica e lessicale. Sono due fonti diverse che corrispondono a “auto”: **la foto non raffigura un bollo auto**. Altri esempi: **`auto che corre`** per una foto, **`farmacia`**, **`bolletta luce`** e **`contratto affitto`** per documenti e testi.
+I risultati sono **colorati per categoria**: **giallo per i post-it**, **blu per le note audio**; foto e documenti mantengono la scheda del tema. Toccando un risultato **post-it** si apre direttamente il post-it originale; toccando un risultato **nota audio** si apre la nota audio originale. Per foto e documenti si apre l’anteprima con **Apri cartella**.
 
 I risultati mostrano una miniatura o un estratto; per foto e documenti, toccandoli si apre l’anteprima, da cui puoi usare **Apri cartella**. In Cerca puoi selezionare le cartelle da indicizzare e consultare la guida **?**.
 
