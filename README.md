@@ -4,7 +4,7 @@
 
 H2O Launcher è un launcher Android gratuito, riprogettato con **Material Design 3**. Riunisce sei pagine — Home/Preferiti, Usate spesso, Cartelle/Tutte le app, Note, Risorse e Cerca — e permette di cercare foto e documenti direttamente sul dispositivo, anche senza connessione dopo il download iniziale del modello.
 
-La versione **1.1** include temi, note con dettatura e trascrizione, e ricerca semantica e visiva locale. Il progetto è in evoluzione; possono restare bug e la ricerca continua a essere migliorata.
+La versione **1.1** include **temi, note con dettatura e trascrizione, e ricerca semantica e visiva locale.** Il progetto è in evoluzione; possono restare bug e la ricerca continua a essere migliorata.
 
 | Requisito | Valore |
 |---|---|
