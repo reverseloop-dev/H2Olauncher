@@ -1,5 +1,5 @@
 <h1 align="center">Privacy by Design - local-first <br>Accessibility by Design - cognitive-friendly.</h1>
-<p align="center"><em>Post-it, note audio trascritte e ricerca visiva/semantica on-device.</em></p>
+<p align="center"><em>Post-it, trascrizione audio e ricerca visiva/semantica su modelli locali, zero cloud.</em></p>
 
 <p align="center">
   <img src="logo.jpeg" alt="H2O Launcher — Semplice, veloce, minimalista" width="360">
