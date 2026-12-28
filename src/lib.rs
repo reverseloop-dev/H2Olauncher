@@ -10,8 +10,8 @@ use std::thread;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Ui,
-    Vec2,
+    self, Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions,
+    Ui, Vec2,
 };
 use image::imageops::FilterType;
 use image::RgbaImage;
@@ -175,6 +175,10 @@ struct WrittenNote {
     date: Option<String>,
     #[serde(default)]
     color: u8,
+    #[serde(default)]
+    favorite: bool,
+    #[serde(default)]
+    audio_source: Option<String>,
 }
 
 #[derive(Clone)]
@@ -185,7 +189,7 @@ struct NoteDraft {
     color: u8,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 struct AudioNote {
     name: String,
     label: String,
@@ -327,6 +331,10 @@ enum Action {
     ToggleNoteDictation,
     PlayAudioNote(String),
     TranscribeAudio(String),
+    ToggleFavoritePostIt(u64),
+    ToggleFavoriteAudio(String),
+    OpenSearchPostIt(u64),
+    OpenSearchAudio(String),
     ClosePostItEditor,
     SavePostItEditor,
     RequestCloseNoteEditor,
@@ -351,6 +359,8 @@ enum IconGlyph {
     Trash,
     Pencil,
     Close,
+    Star,
+    StarFilled,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -458,6 +468,9 @@ struct LauncherApp {
     home_after_note_exit: bool,
     note_confirm: Option<DeleteTarget>,
     audio_notes: Vec<AudioNote>,
+    audio_favorites: HashSet<String>,
+    audio_scroll_target: Option<String>,
+    search_notes_dirty: bool,
     transcribed_audio: HashSet<String>,
     audio_colors: HashMap<String, u32>,
     audio_color_editor: Option<(String, Color32)>,
@@ -594,6 +607,9 @@ impl LauncherApp {
             home_after_note_exit: false,
             note_confirm: None,
             audio_notes: Vec::new(),
+            audio_favorites: HashSet::new(),
+            audio_scroll_target: None,
+            search_notes_dirty: true,
             transcribed_audio: HashSet::new(),
             audio_colors: HashMap::new(),
             audio_color_editor: None,
@@ -637,29 +653,24 @@ impl LauncherApp {
             .map(|dir| !dir.join("h2o.state").exists())
             .unwrap_or(false);
         app.load_state();
+        app.refresh_audio_notes();
         theme::set_current(app.theme);
         theme::apply_theme_visuals(&cc.egui_ctx);
         bridge::set_system_bars_light(theme::is_ink());
         if let Some((width, height, rgba)) = decode_image(include_bytes!(
             "../app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
         )) {
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [width as usize, height as usize],
-                &rgba,
-            );
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
             app.info_logo = Some(cc.egui_ctx.load_texture(
                 "h2o-info-logo",
                 image,
                 TextureOptions::LINEAR,
             ));
         }
-        if let Some((width, height, rgba)) =
-            decode_image(include_bytes!("../tuxlab-site.jpeg"))
-        {
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [width as usize, height as usize],
-                &rgba,
-            );
+        if let Some((width, height, rgba)) = decode_image(include_bytes!("../tuxlab-site.jpeg")) {
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
             app.info_site = Some(cc.egui_ctx.load_texture(
                 "h2o-info-site",
                 image,
@@ -850,6 +861,10 @@ impl LauncherApp {
                                 text,
                                 date: note.date,
                                 color: note.color.min(3),
+                                favorite: note.favorite,
+                                audio_source: note
+                                    .audio_source
+                                    .filter(|name| valid_audio_name(name)),
                             });
                         }
                     }
@@ -858,11 +873,16 @@ impl LauncherApp {
                 if valid_audio_name(value) {
                     self.transcribed_audio.insert(value.to_string());
                 }
+            } else if let Some(value) = line.strip_prefix("audiofav=") {
+                if valid_audio_name(value) {
+                    self.audio_favorites.insert(value.to_string());
+                }
             } else if let Some(value) = line.strip_prefix("audiocolor=") {
                 if let Some((name, rgb)) = value.split_once(':') {
                     if valid_audio_name(name) {
                         if let Ok(rgb) = u32::from_str_radix(rgb, 16) {
-                            self.audio_colors.insert(name.to_string(), rgb & 0x00FF_FFFF);
+                            self.audio_colors
+                                .insert(name.to_string(), rgb & 0x00FF_FFFF);
                         }
                     }
                 }
@@ -903,6 +923,8 @@ impl LauncherApp {
             }
         }
 
+        sort_written_notes(&mut self.written_notes);
+        sort_audio_notes(&mut self.audio_notes, &self.audio_favorites);
         theme::set_current(self.theme);
         self.rebuild_assigned();
         if !bgopacity2_seen {
@@ -1000,6 +1022,11 @@ impl LauncherApp {
                 data.push_str(&format!("doneaudio={name}\n"));
             }
         }
+        for name in &self.audio_favorites {
+            if valid_audio_name(name) {
+                data.push_str(&format!("audiofav={name}\n"));
+            }
+        }
         for (name, color) in &self.audio_colors {
             if valid_audio_name(name) {
                 data.push_str(&format!("audiocolor={name}:{color:06X}\n"));
@@ -1080,9 +1107,8 @@ impl LauncherApp {
                 Ok(LoadMsg::Apps(apps)) => {
                     log::info!("apps loaded: {}", apps.len());
                     if apps.is_empty() {
-                        self.last_error = Some(
-                            "PackageManager non ha restituito app launcher.".to_string(),
-                        );
+                        self.last_error =
+                            Some("PackageManager non ha restituito app launcher.".to_string());
                     } else {
                         self.last_error = None;
                     }
@@ -1168,12 +1194,9 @@ impl LauncherApp {
             let Some((key, width, height, rgba)) = self.icon_backlog.pop_front() else {
                 break;
             };
-            let color = egui::ColorImage::from_rgba_unmultiplied(
-                [width as usize, height as usize],
-                &rgba,
-            );
-            let texture =
-                ctx.load_texture(format!("icon:{key}"), color, TextureOptions::LINEAR);
+            let color =
+                egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
+            let texture = ctx.load_texture(format!("icon:{key}"), color, TextureOptions::LINEAR);
             self.icons.insert(key, texture);
             uploads += 1;
         }
@@ -1321,9 +1344,7 @@ impl LauncherApp {
     }
 
     fn add_frequent(&mut self, package: &str) {
-        if self.frequent.len() >= MAX_FREQUENT
-            || self.frequent.iter().any(|item| item == package)
-        {
+        if self.frequent.len() >= MAX_FREQUENT || self.frequent.iter().any(|item| item == package) {
             return;
         }
         self.frequent.push(package.to_string());
@@ -1419,9 +1440,8 @@ impl LauncherApp {
 
     fn rename_folder(&mut self, index: usize, new_name: &str) {
         let Some(name) = valid_folder_name(new_name) else {
-            self.folder_error = Some(
-                "Nome non valido (1–32 caratteri, senza caratteri di controllo).".to_string(),
-            );
+            self.folder_error =
+                Some("Nome non valido (1–32 caratteri, senza caratteri di controllo).".to_string());
             return;
         };
         if self
@@ -1614,11 +1634,7 @@ impl LauncherApp {
                     return;
                 }
                 if let Some(id) = draft.id {
-                    if let Some(note) = self
-                        .written_notes
-                        .iter_mut()
-                        .find(|note| note.id == id)
-                    {
+                    if let Some(note) = self.written_notes.iter_mut().find(|note| note.id == id) {
                         note.text = text;
                         note.date = draft.date;
                         note.color = draft.color.min(3);
@@ -1635,10 +1651,14 @@ impl LauncherApp {
                             text,
                             date: draft.date,
                             color: draft.color.min(3),
+                            favorite: false,
+                            audio_source: None,
                         },
                     );
+                    sort_written_notes(&mut self.written_notes);
                     self.written_notes.truncate(100);
                 }
+                self.search_notes_dirty = true;
                 self.note_editor = None;
                 self.note_editing = false;
                 self.note_exit_prompt = false;
@@ -1755,6 +1775,13 @@ impl LauncherApp {
                         }
                         self.transcribed_audio.remove(&name);
                         self.audio_colors.remove(&name);
+                        self.audio_favorites.remove(&name);
+                        for note in &mut self.written_notes {
+                            if note.audio_source.as_deref() == Some(name.as_str()) {
+                                note.audio_source = None;
+                            }
+                        }
+                        self.search_notes_dirty = true;
                         self.mark_dirty();
                         self.flush_state();
                         if self.audio_playing.as_deref() == Some(name.as_str()) {
@@ -1765,6 +1792,7 @@ impl LauncherApp {
                     }
                     DeleteTarget::Written(id) => {
                         self.written_notes.retain(|note| note.id != id);
+                        self.search_notes_dirty = true;
                         self.mark_dirty();
                         self.flush_state();
                     }
@@ -1782,8 +1810,7 @@ impl LauncherApp {
                             TranscriptionEngine::TinyAsr => {
                                 transcribe::stop_stream();
                                 self.transcribing = Some(name);
-                                self.transcribing_engine =
-                                    Some(TranscriptionEngine::TinyAsr);
+                                self.transcribing_engine = Some(TranscriptionEngine::TinyAsr);
                                 self.transcription_started = 0.0;
                                 self.note_dictation_status =
                                     Some("Trascrizione in corso…".to_string());
@@ -1792,11 +1819,9 @@ impl LauncherApp {
                                 log::info!("post-it dictation: stop pcm {}, engine=whisper", name);
                                 if transcribe::start_pcm(&name, transcribe::Engine::Whisper) {
                                     self.transcribing = Some(name);
-                                    self.transcribing_engine =
-                                        Some(TranscriptionEngine::Whisper);
+                                    self.transcribing_engine = Some(TranscriptionEngine::Whisper);
                                     self.transcription_started = 0.0;
-                                    self.note_dictation_status =
-                                        Some(whisper_status.to_string());
+                                    self.note_dictation_status = Some(whisper_status.to_string());
                                 } else {
                                     let _ = bridge::delete_audio_note(&name);
                                     self.refresh_audio_notes();
@@ -1877,14 +1902,81 @@ impl LauncherApp {
                         }
                         None => {
                             self.audio_message = Some(
-                                "Permesso microfono necessario: concedilo e riprova."
-                                    .to_string(),
+                                "Permesso microfono necessario: concedilo e riprova.".to_string(),
                             );
                         }
                     }
                 }
             }
-            Action::PlayAudioNote(name) => {
+            Action::PlayAudioNote(name) => match bridge::toggle_audio_note(&name) {
+                Some(1) => {
+                    self.audio_playing = Some(name);
+                    self.audio_paused = false;
+                    self.audio_message = Some("Riproduzione audio…".to_string());
+                }
+                Some(2) => {
+                    self.audio_playing = Some(name);
+                    self.audio_paused = true;
+                    self.audio_message = Some("Audio in pausa".to_string());
+                }
+                _ => {
+                    self.audio_playing = None;
+                    self.audio_paused = false;
+                    self.audio_message = Some("Impossibile riprodurre la nota audio".to_string());
+                }
+            },
+            Action::ToggleFavoritePostIt(id) => {
+                if let Some(note) = self.written_notes.iter_mut().find(|note| note.id == id) {
+                    note.favorite = !note.favorite;
+                }
+                sort_written_notes(&mut self.written_notes);
+                self.mark_dirty();
+                self.flush_state();
+            }
+            Action::ToggleFavoriteAudio(name) => {
+                if valid_audio_name(&name) {
+                    if !self.audio_favorites.remove(&name) {
+                        self.audio_favorites.insert(name);
+                    }
+                    let favorites = self.audio_favorites.clone();
+                    sort_audio_notes(&mut self.audio_notes, &favorites);
+                    self.mark_dirty();
+                    self.flush_state();
+                }
+            }
+            Action::OpenSearchPostIt(id) => {
+                let Some(note) = self.written_notes.iter().find(|note| note.id == id) else {
+                    return;
+                };
+                let draft = NoteDraft {
+                    id: Some(note.id),
+                    text: note.text.clone(),
+                    date: note.date.clone(),
+                    color: note.color.min(3),
+                };
+                self.note_editor = Some(draft);
+                self.note_editing = false;
+                self.note_edit_focus = false;
+                self.note_exit_prompt = false;
+                self.app_menu = None;
+                self.target_page = 3;
+                self.visual_target = 3.0;
+                self.search.close_options();
+                self.search.close_input();
+            }
+            Action::OpenSearchAudio(name) => {
+                if !valid_audio_name(&name) {
+                    return;
+                }
+                self.refresh_audio_notes();
+                if !self.audio_notes.iter().any(|note| note.name == name) {
+                    return;
+                }
+                self.target_page = 3;
+                self.visual_target = 3.0;
+                self.search.close_options();
+                self.search.close_input();
+                self.audio_scroll_target = Some(name.clone());
                 match bridge::toggle_audio_note(&name) {
                     Some(1) => {
                         self.audio_playing = Some(name);
@@ -1918,8 +2010,7 @@ impl LauncherApp {
                     self.transcription_started = 0.0;
                     self.audio_message = Some(
                         if self.transcription_engine == TranscriptionEngine::Whisper {
-                            "Trascrizione Whisper in corso… (modello base, cache)"
-                                .to_string()
+                            "Trascrizione Whisper in corso… (modello base, cache)".to_string()
                         } else {
                             "Trascrizione in corso…".to_string()
                         },
@@ -1933,9 +2024,59 @@ impl LauncherApp {
 
     fn refresh_audio_notes(&mut self) {
         if let Some(json) = bridge::list_audio_notes() {
-            if let Ok(notes) = serde_json::from_str::<Vec<AudioNote>>(&json) {
-                self.audio_notes = notes;
+            if let Ok(mut notes) = serde_json::from_str::<Vec<AudioNote>>(&json) {
+                sort_audio_notes(&mut notes, &self.audio_favorites);
+                if notes != self.audio_notes {
+                    self.audio_notes = notes;
+                    self.search_notes_dirty = true;
+                }
             }
+        }
+    }
+
+    fn build_search_notes(&self) -> Vec<search::SearchNote> {
+        let mut result = Vec::new();
+        let mut seen_audio = HashSet::new();
+        for note in &self.written_notes {
+            if note.text.trim().is_empty() {
+                continue;
+            }
+            if let Some(audio_name) = note.audio_source.as_deref() {
+                if valid_audio_name(audio_name) {
+                    if let Some(audio) = self
+                        .audio_notes
+                        .iter()
+                        .find(|audio| audio.name == audio_name)
+                    {
+                        if seen_audio.insert(audio_name.to_string()) {
+                            result.push(search::SearchNote {
+                                open: search::SearchOpen::AudioNote(audio_name.to_string()),
+                                kind_label: "nota audio".to_string(),
+                                title: format!("Nota audio · {}", audio.label),
+                                text: note.text.clone(),
+                            });
+                        }
+                        continue;
+                    }
+                }
+            }
+            result.push(search::SearchNote {
+                open: search::SearchOpen::PostIt(note.id),
+                kind_label: "post-it".to_string(),
+                title: note
+                    .date
+                    .as_deref()
+                    .map_or_else(|| "Post-it".to_string(), |date| format!("Post-it · {date}")),
+                text: note.text.clone(),
+            });
+        }
+        result
+    }
+
+    fn sync_search_notes(&mut self) {
+        if self.search_notes_dirty {
+            self.search.set_notes(self.build_search_notes());
+            self.search_notes_dirty = false;
         }
     }
 
@@ -2070,15 +2211,10 @@ impl LauncherApp {
             None => (raw.width(), raw.height(), raw.as_raw().as_slice()),
         };
 
-        let color = egui::ColorImage::from_rgba_unmultiplied(
-            [width as usize, height as usize],
-            pixels,
-        );
-        self.wallpaper = Some(ctx.load_texture(
-            format!("h2o-bg-{factor}"),
-            color,
-            TextureOptions::LINEAR,
-        ));
+        let color =
+            egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], pixels);
+        self.wallpaper =
+            Some(ctx.load_texture(format!("h2o-bg-{factor}"), color, TextureOptions::LINEAR));
     }
 
     fn set_background_shade(&mut self, shade: f32) {
@@ -2119,10 +2255,7 @@ impl LauncherApp {
                         (y + tilt).clamp(screen.top(), screen.bottom()),
                     ),
                 ],
-                Stroke::new(
-                    0.7,
-                    Color32::from_rgba_unmultiplied(92, 82, 64, alpha),
-                ),
+                Stroke::new(0.7, Color32::from_rgba_unmultiplied(92, 82, 64, alpha)),
             );
         }
         for index in 0..240u32 {
@@ -2162,10 +2295,7 @@ impl LauncherApp {
         painter.rect_stroke(
             screen.shrink(12.0),
             egui::CornerRadius::same(3),
-            Stroke::new(
-                1.4,
-                Color32::from_rgba_unmultiplied(110, 101, 84, 95),
-            ),
+            Stroke::new(1.4, Color32::from_rgba_unmultiplied(110, 101, 84, 95)),
             egui::StrokeKind::Inside,
         );
     }
@@ -2201,14 +2331,8 @@ impl LauncherApp {
                             Pos2::new(0.5, 0.5),
                             Vec2::new(uv_width, uv_height),
                         );
-                        let alpha =
-                            (self.background_opacity.clamp(0.0, 1.0) * 255.0) as u8;
-                        painter.image(
-                            wallpaper.id(),
-                            screen,
-                            uv,
-                            Color32::from_white_alpha(alpha),
-                        );
+                        let alpha = (self.background_opacity.clamp(0.0, 1.0) * 255.0) as u8;
+                        painter.image(wallpaper.id(), screen, uv, Color32::from_white_alpha(alpha));
                     }
                 } else if theme::is_ink() {
                     self.paint_ink_paper(painter, screen);
@@ -2331,8 +2455,8 @@ impl LauncherApp {
 
                 if self.gesture_axis == Some(Axis::Horizontal) {
                     let base = self.target_page as f32;
-                    self.page = (base - self.drag_dx / width.max(1.0))
-                        .clamp(0.0, (PAGE_COUNT - 1) as f32);
+                    self.page =
+                        (base - self.drag_dx / width.max(1.0)).clamp(0.0, (PAGE_COUNT - 1) as f32);
                 }
             }
         }
@@ -2504,9 +2628,8 @@ impl LauncherApp {
     }
 
     fn draw_pages(&mut self, ui: &mut Ui, screen: Rect, actions: &mut Vec<Action>) {
-        let mut entries: Vec<(usize, f32)> = (0..PAGE_COUNT)
-            .map(|index| (index, index as f32))
-            .collect();
+        let mut entries: Vec<(usize, f32)> =
+            (0..PAGE_COUNT).map(|index| (index, index as f32)).collect();
 
         if self.page < -0.001 {
             entries.push((PAGE_COUNT - 1, -1.0));
@@ -2521,8 +2644,8 @@ impl LauncherApp {
                 continue;
             }
             let page_rect = screen.translate(Vec2::new(offset, 0.0));
-            let interactive = index == self.target_page
-                && (self.page - self.target_page as f32).abs() < 0.01;
+            let interactive =
+                index == self.target_page && (self.page - self.target_page as f32).abs() < 0.01;
 
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -2668,22 +2791,13 @@ impl LauncherApp {
                     Sense::click(),
                 );
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Button,
-                        true,
-                        self.display_label(app),
-                    )
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, self.display_label(app))
                 });
                 let mut started_action = false;
                 if response.long_touched() {
                     if let Some(position) = response.interact_pointer_pos() {
                         let now = ui.input(|input| input.time);
-                        actions.push(Action::AppLongPress(
-                            app.package.clone(),
-                            0,
-                            position,
-                            now,
-                        ));
+                        actions.push(Action::AppLongPress(app.package.clone(), 0, position, now));
                         started_action = true;
                     }
                 }
@@ -2727,7 +2841,10 @@ impl LauncherApp {
 
         let content = Rect::from_min_max(
             Pos2::new(rect.left() + 8.0, header_top + 64.0),
-            Pos2::new(rect.right() - 8.0, rect.bottom() - self.safe_bottom - PAGE_BOTTOM_RESERVE),
+            Pos2::new(
+                rect.right() - 8.0,
+                rect.bottom() - self.safe_bottom - PAGE_BOTTOM_RESERVE,
+            ),
         );
         if content.height() <= 10.0 {
             return;
@@ -2737,11 +2854,9 @@ impl LauncherApp {
             ui.painter().text(
                 content.center(),
                 Align2::CENTER_CENTER,
-                self.last_error
-                    .clone()
-                    .unwrap_or_else(|| {
-                        "Nessuna app visibile. Verifica i permessi app su Android.".to_string()
-                    }),
+                self.last_error.clone().unwrap_or_else(|| {
+                    "Nessuna app visibile. Verifica i permessi app su Android.".to_string()
+                }),
                 FontId::proportional(14.0),
                 theme::fg_alpha(180),
             );
@@ -2783,7 +2898,15 @@ impl LauncherApp {
                             .color(theme::fg_alpha(190)),
                         );
                     } else {
-                        self.draw_app_rows(ui, &free, interactive, actions, "frequent", false, Some(1));
+                        self.draw_app_rows(
+                            ui,
+                            &free,
+                            interactive,
+                            actions,
+                            "frequent",
+                            false,
+                            Some(1),
+                        );
                     }
                     ui.add_space(12.0);
                 });
@@ -2795,7 +2918,11 @@ impl LauncherApp {
         ui.painter().text(
             Pos2::new(rect.left() + 20.0, header_top),
             Align2::LEFT_TOP,
-            if self.letters_open { "Tutte le app" } else { "Cartelle" },
+            if self.letters_open {
+                "Tutte le app"
+            } else {
+                "Cartelle"
+            },
             FontId::proportional(30.0),
             theme::fg(),
         );
@@ -2824,7 +2951,10 @@ impl LauncherApp {
 
         let content = Rect::from_min_max(
             Pos2::new(rect.left() + 8.0, header_top + 64.0),
-            Pos2::new(rect.right() - 8.0, rect.bottom() - self.safe_bottom - PAGE_BOTTOM_RESERVE),
+            Pos2::new(
+                rect.right() - 8.0,
+                rect.bottom() - self.safe_bottom - PAGE_BOTTOM_RESERVE,
+            ),
         );
         if content.height() <= 10.0 {
             return;
@@ -2834,11 +2964,9 @@ impl LauncherApp {
             ui.painter().text(
                 content.center(),
                 Align2::CENTER_CENTER,
-                self.last_error
-                    .clone()
-                    .unwrap_or_else(|| {
-                        "Nessuna app visibile. Verifica i permessi app su Android.".to_string()
-                    }),
+                self.last_error.clone().unwrap_or_else(|| {
+                    "Nessuna app visibile. Verifica i permessi app su Android.".to_string()
+                }),
                 FontId::proportional(14.0),
                 theme::fg_alpha(180),
             );
@@ -2878,10 +3006,8 @@ impl LauncherApp {
                         }
 
                         ui.add_space(10.0);
-                        let (header_rect, _) = ui.allocate_exact_size(
-                            Vec2::new(width, 62.0),
-                            Sense::hover(),
-                        );
+                        let (header_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(width, 62.0), Sense::hover());
                         ui.painter().text(
                             Pos2::new(header_rect.left() + 6.0, header_rect.top()),
                             Align2::LEFT_TOP,
@@ -2970,8 +3096,9 @@ impl LauncherApp {
                 );
 
                 let now = ui.input(|input| input.time);
-                let remaining =
-                    (10.0 - (now - self.letter_opened_at).max(0.0)).ceil().max(0.0) as i32;
+                let remaining = (10.0 - (now - self.letter_opened_at).max(0.0))
+                    .ceil()
+                    .max(0.0) as i32;
                 ui.painter().text(
                     Pos2::new(header.left() + 82.0, header.top() + 45.0),
                     Align2::LEFT_TOP,
@@ -3087,7 +3214,14 @@ impl LauncherApp {
         });
     }
 
-    fn draw_notes(&self, ui: &mut Ui, rect: Rect, interactive: bool, actions: &mut Vec<Action>) {
+    fn draw_notes(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        interactive: bool,
+        actions: &mut Vec<Action>,
+    ) {
+        let audio_reveal = self.audio_scroll_target.take();
         let header_top = rect.top() + self.safe_top + 16.0;
         ui.painter().text(
             Pos2::new(rect.left() + 20.0, header_top),
@@ -3113,7 +3247,10 @@ impl LauncherApp {
 
         let content = Rect::from_min_max(
             Pos2::new(rect.left() + 12.0, header_top + 64.0),
-            Pos2::new(rect.right() - 12.0, rect.bottom() - self.safe_bottom - PAGE_BOTTOM_RESERVE),
+            Pos2::new(
+                rect.right() - 12.0,
+                rect.bottom() - self.safe_bottom - PAGE_BOTTOM_RESERVE,
+            ),
         );
         if content.height() <= 10.0 {
             return;
@@ -3198,40 +3335,45 @@ impl LauncherApp {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let draw_post_it_section =
-                        |ui: &mut Ui, actions: &mut Vec<Action>| {
-                            section_label(ui, "POST-IT");
-                            if self.written_notes.is_empty() {
-                                ui.label(
-                                    egui::RichText::new("Nessun post-it. Tocca + Post-it.")
-                                        .size(13.0)
-                                        .color(theme::fg_alpha(190)),
-                                );
-                            } else {
-                                for (index, note) in self.written_notes.iter().enumerate() {
-                                    self.draw_post_it(ui, note, index, interactive, actions);
-                                    ui.add_space(6.0);
-                                }
+                    let draw_post_it_section = |ui: &mut Ui, actions: &mut Vec<Action>| {
+                        section_label(ui, "POST-IT");
+                        if self.written_notes.is_empty() {
+                            ui.label(
+                                egui::RichText::new("Nessun post-it. Tocca + Post-it.")
+                                    .size(13.0)
+                                    .color(theme::fg_alpha(190)),
+                            );
+                        } else {
+                            for (index, note) in self.written_notes.iter().enumerate() {
+                                self.draw_post_it(ui, note, index, interactive, actions);
+                                ui.add_space(6.0);
                             }
-                            ui.add_space(10.0);
-                        };
-                    let draw_audio_section =
-                        |ui: &mut Ui, actions: &mut Vec<Action>| {
-                            section_label(ui, "NOTE AUDIO");
-                            if self.audio_notes.is_empty() {
-                                ui.label(
-                                    egui::RichText::new("Nessuna nota audio. Tocca + Audio.")
-                                        .size(13.0)
-                                        .color(theme::fg_alpha(190)),
+                        }
+                        ui.add_space(10.0);
+                    };
+                    let draw_audio_section = |ui: &mut Ui, actions: &mut Vec<Action>| {
+                        section_label(ui, "NOTE AUDIO");
+                        if self.audio_notes.is_empty() {
+                            ui.label(
+                                egui::RichText::new("Nessuna nota audio. Tocca + Audio.")
+                                    .size(13.0)
+                                    .color(theme::fg_alpha(190)),
+                            );
+                        } else {
+                            for (index, note) in self.audio_notes.iter().enumerate() {
+                                self.draw_audio_note(
+                                    ui,
+                                    note,
+                                    index,
+                                    interactive,
+                                    actions,
+                                    audio_reveal.as_deref(),
                                 );
-                            } else {
-                                for (index, note) in self.audio_notes.iter().enumerate() {
-                                    self.draw_audio_note(ui, note, index, interactive, actions);
-                                    ui.add_space(6.0);
-                                }
+                                ui.add_space(6.0);
                             }
-                            ui.add_space(12.0);
-                        };
+                        }
+                        ui.add_space(12.0);
+                    };
                     match self.notes_order {
                         NotesOrder::PostItFirst => {
                             draw_post_it_section(ui, actions);
@@ -3265,7 +3407,7 @@ impl LauncherApp {
                 ..Default::default()
             },
         );
-        text_job.wrap.max_width = (width - 46.0).max(80.0);
+        text_job.wrap.max_width = (width - 78.0).max(80.0);
         text_job.wrap.max_rows = 2;
         text_job.wrap.break_anywhere = false;
         text_job.wrap.overflow_character = Some('…');
@@ -3281,11 +3423,8 @@ impl LauncherApp {
             },
         );
 
-        ui.painter().rect_filled(
-            rect,
-            egui::CornerRadius::same(16),
-            card_bg,
-        );
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(16), card_bg);
         ui.painter().rect_stroke(
             rect,
             egui::CornerRadius::same(16),
@@ -3330,15 +3469,39 @@ impl LauncherApp {
             ink,
         );
 
+        let star_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - 66.0, rect.top() + 8.0),
+            Vec2::splat(26.0),
+        );
+        ui.painter()
+            .circle_filled(star_rect.center(), 13.0, theme::with_alpha(ink, 24));
+        let star_response = ui.interact(
+            star_rect,
+            Id::new(("written-note-favorite", note.id)),
+            Sense::click(),
+        );
+        paint_icon(
+            ui.painter(),
+            if note.favorite {
+                IconGlyph::StarFilled
+            } else {
+                IconGlyph::Star
+            },
+            star_rect.center(),
+            15.0,
+            if note.favorite {
+                ink
+            } else {
+                theme::with_alpha(ink, 120)
+            },
+        );
+
         let trash_rect = Rect::from_min_size(
             Pos2::new(rect.right() - 36.0, rect.top() + 8.0),
             Vec2::splat(26.0),
         );
-        ui.painter().circle_filled(
-            trash_rect.center(),
-            13.0,
-            theme::with_alpha(ink, 24),
-        );
+        ui.painter()
+            .circle_filled(trash_rect.center(), 13.0, theme::with_alpha(ink, 24));
         let trash_response = ui.interact(
             trash_rect,
             Id::new(("written-note-delete", note.id)),
@@ -3352,7 +3515,9 @@ impl LauncherApp {
             ink,
         );
 
-        if interactive && trash_response.clicked() {
+        if interactive && star_response.clicked() {
+            actions.push(Action::ToggleFavoritePostIt(note.id));
+        } else if interactive && trash_response.clicked() {
             actions.push(Action::AskDeleteNote(false, index));
         } else if interactive && response.clicked() {
             actions.push(Action::EditPostIt(index));
@@ -3366,10 +3531,15 @@ impl LauncherApp {
         index: usize,
         interactive: bool,
         actions: &mut Vec<Action>,
+        reveal: Option<&str>,
     ) {
         let width = ui.available_width();
         let transcribed = self.transcribed_audio.contains(&note.name);
-        let custom_color = self.audio_colors.get(&note.name).copied().map(color_from_u32);
+        let custom_color = self
+            .audio_colors
+            .get(&note.name)
+            .copied()
+            .map(color_from_u32);
         let (rect, _) = ui.allocate_exact_size(
             Vec2::new(width, 62.0),
             if interactive {
@@ -3378,6 +3548,9 @@ impl LauncherApp {
                 Sense::hover()
             },
         );
+        if reveal == Some(note.name.as_str()) {
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
         let row_color = custom_color.map(theme::adapt_note_bg).unwrap_or_else(|| {
             if theme::is_ink() {
                 if transcribed {
@@ -3391,11 +3564,8 @@ impl LauncherApp {
                 Color32::from_rgb(28, 36, 48)
             }
         });
-        ui.painter().rect_filled(
-            rect,
-            egui::CornerRadius::same(20),
-            row_color,
-        );
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(20), row_color);
         ui.painter().rect_stroke(
             rect,
             egui::CornerRadius::same(20),
@@ -3407,11 +3577,8 @@ impl LauncherApp {
             Pos2::new(rect.left() + 28.0, rect.center().y),
             Vec2::splat(34.0),
         );
-        ui.painter().circle_filled(
-            play_rect.center(),
-            16.0,
-            theme::primary(),
-        );
+        ui.painter()
+            .circle_filled(play_rect.center(), 16.0, theme::primary());
         let is_playing = self.audio_playing.as_deref() == Some(note.name.as_str());
         if is_playing && !self.audio_paused {
             ui.painter().rect_filled(
@@ -3443,15 +3610,12 @@ impl LauncherApp {
         }
 
         let color_rect = Rect::from_center_size(
-            Pos2::new(rect.right() - 152.0, rect.center().y),
+            Pos2::new(rect.right() - 160.0, rect.center().y),
             Vec2::splat(34.0),
         );
         let color_bg = theme::surface_container_highest();
-        ui.painter().rect_filled(
-            color_rect,
-            egui::CornerRadius::same(12),
-            color_bg,
-        );
+        ui.painter()
+            .rect_filled(color_rect, egui::CornerRadius::same(12), color_bg);
         ui.painter().rect_stroke(
             color_rect,
             egui::CornerRadius::same(12),
@@ -3463,10 +3627,7 @@ impl LauncherApp {
         let mut palette_points = Vec::with_capacity(28);
         for step in 0..28 {
             let angle = step as f32 / 28.0 * std::f32::consts::TAU;
-            palette_points.push(
-                palette_center
-                    + Vec2::new(angle.cos() * 13.0, angle.sin() * 11.0),
-            );
+            palette_points.push(palette_center + Vec2::new(angle.cos() * 13.0, angle.sin() * 11.0));
         }
         let wood = theme::adapt(Color32::from_rgb(205, 165, 105));
         let outline = theme::adapt(Color32::from_rgb(55, 38, 22));
@@ -3477,11 +3638,8 @@ impl LauncherApp {
         ));
         let thumb_hole = palette_center + Vec2::new(7.0, 4.6);
         ui.painter().circle_filled(thumb_hole, 3.2, color_bg);
-        ui.painter().circle_stroke(
-            thumb_hole,
-            3.2,
-            Stroke::new(1.0, theme::border()),
-        );
+        ui.painter()
+            .circle_stroke(thumb_hole, 3.2, Stroke::new(1.0, theme::border()));
         let dab_offsets = [
             Vec2::new(-5.6, -5.8),
             Vec2::new(-0.2, -6.9),
@@ -3493,17 +3651,11 @@ impl LauncherApp {
         for (palette_color, offset) in palette.iter().zip(dab_offsets) {
             let center = palette_center + offset;
             ui.painter().circle_filled(center, 2.1, *palette_color);
-            ui.painter().circle_stroke(
-                center,
-                2.1,
-                Stroke::new(0.8, outline),
-            );
+            ui.painter()
+                .circle_stroke(center, 2.1, Stroke::new(0.8, outline));
             if *palette_color == row_color {
-                ui.painter().circle_stroke(
-                    center,
-                    3.0,
-                    Stroke::new(1.8, theme::accent()),
-                );
+                ui.painter()
+                    .circle_stroke(center, 3.0, Stroke::new(1.8, theme::accent()));
             }
         }
         let color_response = ui.interact(
@@ -3516,20 +3668,22 @@ impl LauncherApp {
         }
 
         let txt_rect = Rect::from_min_size(
-            Pos2::new(rect.right() - 112.0, rect.center().y - 14.0),
-            Vec2::new(58.0, 28.0),
+            Pos2::new(rect.right() - 126.0, rect.center().y - 14.0),
+            Vec2::new(54.0, 28.0),
         );
         let label = note.label.clone();
-        ui.painter().with_clip_rect(Rect::from_min_max(
-            Pos2::new(rect.left() + 54.0, rect.top()),
-            Pos2::new(color_rect.left() - 4.0, rect.bottom()),
-        )).text(
-            Pos2::new(rect.left() + 54.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            &label,
-            FontId::proportional(13.0),
-            theme::fg_alpha(230),
-        );
+        ui.painter()
+            .with_clip_rect(Rect::from_min_max(
+                Pos2::new(rect.left() + 54.0, rect.top()),
+                Pos2::new(color_rect.left() - 4.0, rect.bottom()),
+            ))
+            .text(
+                Pos2::new(rect.left() + 54.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                &label,
+                FontId::proportional(13.0),
+                theme::fg_alpha(230),
+            );
         ui.painter().rect_filled(
             txt_rect,
             egui::CornerRadius::same(12),
@@ -3574,6 +3728,37 @@ impl LauncherApp {
             actions.push(Action::PlayAudioNote(note.name.clone()));
         }
 
+        let star_rect = Rect::from_min_size(
+            Pos2::new(rect.right() - 68.0, rect.center().y - 14.0),
+            Vec2::splat(28.0),
+        );
+        let favorite = self.audio_favorites.contains(&note.name);
+        ui.painter()
+            .circle_filled(star_rect.center(), 14.0, theme::surface_container_highest());
+        let star_response = ui.interact(
+            star_rect,
+            Id::new(("audio-favorite", note.name.as_str())),
+            Sense::click(),
+        );
+        paint_icon(
+            ui.painter(),
+            if favorite {
+                IconGlyph::StarFilled
+            } else {
+                IconGlyph::Star
+            },
+            star_rect.center(),
+            15.0,
+            if favorite {
+                theme::accent()
+            } else {
+                theme::fg_alpha(160)
+            },
+        );
+        if interactive && star_response.clicked() {
+            actions.push(Action::ToggleFavoriteAudio(note.name.clone()));
+        }
+
         let trash_rect = Rect::from_min_size(
             Pos2::new(rect.right() - 38.0, rect.center().y - 14.0),
             Vec2::splat(28.0),
@@ -3600,12 +3785,7 @@ impl LauncherApp {
         }
     }
 
-    fn draw_folder_rows(
-        &self,
-        ui: &mut Ui,
-        interactive: bool,
-        actions: &mut Vec<Action>,
-    ) {
+    fn draw_folder_rows(&self, ui: &mut Ui, interactive: bool, actions: &mut Vec<Action>) {
         let columns = self.columns;
         let cell_width = ui.available_width() / columns as f32;
         let cell_height = (78.0 * self.icon_scale).max(88.0);
@@ -3617,10 +3797,7 @@ impl LauncherApp {
                 for column in 0..columns {
                     let index = row * columns + column;
                     if index >= self.folders.len() {
-                        ui.allocate_exact_size(
-                            Vec2::new(cell_width, cell_height),
-                            Sense::hover(),
-                        );
+                        ui.allocate_exact_size(Vec2::new(cell_width, cell_height), Sense::hover());
                         continue;
                     }
 
@@ -3671,18 +3848,12 @@ impl LauncherApp {
                 for column in 0..columns {
                     let index = row * columns + column;
                     if index >= packages.len() {
-                        ui.allocate_exact_size(
-                            Vec2::new(cell_width, cell_height),
-                            Sense::hover(),
-                        );
+                        ui.allocate_exact_size(Vec2::new(cell_width, cell_height), Sense::hover());
                         continue;
                     }
 
                     let Some(app) = self.app(&packages[index]) else {
-                        ui.allocate_exact_size(
-                            Vec2::new(cell_width, cell_height),
-                            Sense::hover(),
-                        );
+                        ui.allocate_exact_size(Vec2::new(cell_width, cell_height), Sense::hover());
                         continue;
                     };
 
@@ -3711,11 +3882,7 @@ impl LauncherApp {
                                 ));
                                 started_action = true;
                             } else if draggable {
-                                actions.push(Action::StartDrag(
-                                    app.package.clone(),
-                                    position,
-                                    2,
-                                ));
+                                actions.push(Action::StartDrag(app.package.clone(), position, 2));
                                 started_action = true;
                             }
                         }
@@ -3798,11 +3965,7 @@ impl LauncherApp {
             };
             let width = ui
                 .painter()
-                .layout_no_wrap(
-                    candidate.clone(),
-                    FontId::proportional(12.0),
-                    label_color,
-                )
+                .layout_no_wrap(candidate.clone(), FontId::proportional(12.0), label_color)
                 .size()
                 .x;
             if width <= max_width || end <= 1 {
@@ -3907,20 +4070,20 @@ impl LauncherApp {
             SettingsScope::Notes => 3,
             SettingsScope::Resources => 4,
         };
-        let response = ui.interact(button, Id::new(("settings", salt, scope_tag)), Sense::click());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, "Impostazioni")
-        });
+        let response = ui.interact(
+            button,
+            Id::new(("settings", salt, scope_tag)),
+            Sense::click(),
+        );
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Impostazioni"));
         if response.clicked() {
             actions.push(Action::OpenSettings(scope));
         }
     }
 
     fn draw_indicator(&self, ui: &mut Ui, screen: Rect, actions: &mut Vec<Action>) {
-        let center = Pos2::new(
-            screen.center().x,
-            screen.bottom() - self.safe_bottom - 22.0,
-        );
+        let center = Pos2::new(screen.center().x, screen.bottom() - self.safe_bottom - 22.0);
         let radius = 17.0;
         let face_radius = radius - 3.0;
         let palette = theme::palette();
@@ -3958,11 +4121,7 @@ impl LauncherApp {
                 Sense::click(),
             );
             response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Button,
-                    true,
-                    format!("Pagina {}", index + 1),
-                )
+                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Pagina {}", index + 1))
             });
             if response.clicked() {
                 actions.push(Action::GoTo(index));
@@ -3975,8 +4134,8 @@ impl LauncherApp {
         let cur = base.rem_euclid(PAGE_COUNT as i32) as usize;
         let next = (base + 1).rem_euclid(PAGE_COUNT as i32) as usize;
 
-        let hand_angle = -std::f32::consts::FRAC_PI_2
-            + p * std::f32::consts::TAU / PAGE_COUNT as f32;
+        let hand_angle =
+            -std::f32::consts::FRAC_PI_2 + p * std::f32::consts::TAU / PAGE_COUNT as f32;
         let hand_dir = Vec2::new(hand_angle.cos(), hand_angle.sin());
         let hand_perp = Vec2::new(-hand_dir.y, hand_dir.x);
         let pointer_tip = center + hand_dir * (face_radius + 0.2);
@@ -4296,8 +4455,7 @@ impl LauncherApp {
                             theme::surface_container_low(),
                         );
                         if !samples.is_empty() {
-                            let bar_width =
-                                histogram.width() / samples.len().max(1) as f32;
+                            let bar_width = histogram.width() / samples.len().max(1) as f32;
                             for (index, point) in samples.iter().rev().enumerate() {
                                 let level = (point.cpu / 100.0).clamp(0.0, 1.0);
                                 let color = if point.cpu >= 70.0 {
@@ -4315,11 +4473,8 @@ impl LauncherApp {
                                     ),
                                     Vec2::new((bar_width - 2.0).max(1.0), height),
                                 );
-                                ui.painter().rect_filled(
-                                    bar,
-                                    egui::CornerRadius::same(1),
-                                    color,
-                                );
+                                ui.painter()
+                                    .rect_filled(bar, egui::CornerRadius::same(1), color);
                             }
                             if let Some(first) = samples.last() {
                                 ui.painter().text(
@@ -4370,12 +4525,8 @@ impl LauncherApp {
                                     );
                                 }
 
-                                for (index, point) in self
-                                    .resource_history
-                                    .iter()
-                                    .rev()
-                                    .take(1)
-                                    .enumerate()
+                                for (index, point) in
+                                    self.resource_history.iter().rev().take(1).enumerate()
                                 {
                                     let (row, _) = ui.allocate_exact_size(
                                         Vec2::new(table_width, 26.0),
@@ -4396,10 +4547,7 @@ impl LauncherApp {
                                         theme::primary()
                                     };
                                     ui.painter().rect_filled(
-                                        Rect::from_min_size(
-                                            row.min,
-                                            Vec2::new(3.0, row.height()),
-                                        ),
+                                        Rect::from_min_size(row.min, Vec2::new(3.0, row.height())),
                                         egui::CornerRadius::ZERO,
                                         cpu_color,
                                     );
@@ -4497,10 +4645,7 @@ impl LauncherApp {
                     let (mic_color, mic_ink) = if snapshot.mic_muted {
                         (theme::error_container(), theme::on_error_container())
                     } else {
-                        (
-                            theme::primary_container(),
-                            theme::on_primary_container(),
-                        )
+                        (theme::primary_container(), theme::on_primary_container())
                     };
                     let mic_text = if snapshot.mic_muted {
                         "MICROFONO\nMUTO"
@@ -4525,20 +4670,19 @@ impl LauncherApp {
                         actions.push(Action::ToggleMicrophone);
                     }
 
-                    let (camera_text, camera_color, camera_ink) =
-                        if snapshot.camera_disabled {
-                            (
-                                "FOTOCAMERA\nBLOCCATA",
-                                theme::error_container(),
-                                theme::on_error_container(),
-                            )
-                        } else {
-                            (
-                                "FOTOCAMERA\nATTIVA",
-                                theme::secondary_container(),
-                                theme::on_secondary_container(),
-                            )
-                        };
+                    let (camera_text, camera_color, camera_ink) = if snapshot.camera_disabled {
+                        (
+                            "FOTOCAMERA\nBLOCCATA",
+                            theme::error_container(),
+                            theme::on_error_container(),
+                        )
+                    } else {
+                        (
+                            "FOTOCAMERA\nATTIVA",
+                            theme::secondary_container(),
+                            theme::on_secondary_container(),
+                        )
+                    };
                     if ui
                         .add_sized(
                             [button_width, 56.0],
@@ -4650,11 +4794,9 @@ impl LauncherApp {
                     }
                     ui.separator();
                     ui.label(
-                        egui::RichText::new(
-                            "Tieni premuto di nuovo sull'icona per spostarla.",
-                        )
-                        .size(11.0)
-                        .color(theme::fg_alpha(190)),
+                        egui::RichText::new("Tieni premuto di nuovo sull'icona per spostarla.")
+                            .size(11.0)
+                            .color(theme::fg_alpha(190)),
                     );
                     if icon_button(ui, IconGlyph::Close, "Chiudi", false) {
                         actions.push(Action::CloseAppMenu);
@@ -4710,8 +4852,7 @@ impl LauncherApp {
                     self.mark_dirty();
                     self.flush_state();
                 } else {
-                    self.rename_error =
-                        Some("Nome non valido: 1–40 caratteri.".to_string());
+                    self.rename_error = Some("Nome non valido: 1–40 caratteri.".to_string());
                     self.rename_focus = true;
                     if let Some((_, current)) = &mut self.rename_app {
                         *current = draft;
@@ -4751,10 +4892,7 @@ impl LauncherApp {
                         Pos2::new(screen.left() + 18.0, screen.top() + self.safe_top + 10.0),
                         Pos2::new(
                             screen.right() - 18.0,
-                            screen.bottom()
-                                - self.safe_bottom
-                                - self.keyboard_height
-                                - 10.0,
+                            screen.bottom() - self.safe_bottom - self.keyboard_height - 10.0,
                         ),
                     );
                     ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
@@ -4780,18 +4918,14 @@ impl LauncherApp {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let (close_rect, close_response) =
-                                        ui.allocate_exact_size(
-                                            Vec2::splat(36.0),
-                                            Sense::click(),
-                                        );
-                                    let close_fill =
-                                        if close_response.is_pointer_button_down_on() {
-                                            theme::primary_container()
-                                        } else if close_response.hovered() {
-                                            theme::surface_container_highest()
-                                        } else {
-                                            theme::secondary_container()
-                                        };
+                                        ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                                    let close_fill = if close_response.is_pointer_button_down_on() {
+                                        theme::primary_container()
+                                    } else if close_response.hovered() {
+                                        theme::surface_container_highest()
+                                    } else {
+                                        theme::secondary_container()
+                                    };
                                     ui.painter().rect_filled(
                                         close_rect,
                                         egui::CornerRadius::same(18),
@@ -4826,11 +4960,9 @@ impl LauncherApp {
                         if editing {
                             ui.horizontal(|ui| {
                                 if let Some(date) = &draft.date {
-                                    ui.label(
-                                        egui::RichText::new(date)
-                                            .size(12.0)
-                                            .color(theme::adapt_readable(Color32::from_rgb(220, 200, 110))),
-                                    );
+                                    ui.label(egui::RichText::new(date).size(12.0).color(
+                                        theme::adapt_readable(Color32::from_rgb(220, 200, 110)),
+                                    ));
                                     if ui.button("Rimuovi data").clicked() {
                                         draft.date = None;
                                     }
@@ -4845,8 +4977,8 @@ impl LauncherApp {
                             ui.add_space(6.0);
 
                             let line_h = ui.text_style_height(&egui::TextStyle::Body) + 2.0;
-                            let remaining = (content.bottom() - ui.cursor().top() - 90.0)
-                                .max(line_h * 3.0);
+                            let remaining =
+                                (content.bottom() - ui.cursor().top() - 90.0).max(line_h * 3.0);
                             let max_h = (line_h * 20.0).min(remaining);
                             let (editor_rect, _) = ui.allocate_exact_size(
                                 Vec2::new(ui.available_width(), max_h),
@@ -4905,8 +5037,7 @@ impl LauncherApp {
                                 let recording_dictation = self.dictation_to_note
                                     && (self.dictation_pcm.is_some()
                                         || self.audio_recording.is_some());
-                                let can_toggle =
-                                    !self.dictation_to_note || recording_dictation;
+                                let can_toggle = !self.dictation_to_note || recording_dictation;
                                 if ui
                                     .add_enabled(
                                         can_toggle,
@@ -4966,9 +5097,7 @@ impl LauncherApp {
                                 if dictation_busy {
                                     ui.horizontal(|ui| {
                                         ui.add(
-                                            egui::Spinner::new()
-                                                .size(15.0)
-                                                .color(theme::accent()),
+                                            egui::Spinner::new().size(15.0).color(theme::accent()),
                                         );
                                         ui.add(label);
                                     });
@@ -4982,114 +5111,93 @@ impl LauncherApp {
                                 Pos2::new(content.left(), view_top),
                                 Pos2::new(content.right(), content.bottom()),
                             );
-                            ui.scope_builder(
-                                egui::UiBuilder::new().max_rect(view_rect),
-                                |ui| {
-                                    ui.set_clip_rect(view_rect);
-                                    if let Some(color) = postit_color_picker(ui, draft.color) {
-                                        color_choice = Some(color);
-                                    }
-                                    ui.add_space(6.0);
-                                    let date_height = if draft.date.is_some() {
-                                        20.0
-                                    } else {
-                                        0.0
-                                    };
-                                    let max_card_h = 22.0 * 20.0 + 44.0 + date_height;
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("postit-view-scroll")
-                                        .max_height(max_card_h)
-                                        .auto_shrink([false, false])
-                                        .show(ui, |ui| {
-                                            let width = ui.available_width();
-                                            let (card_bg, ink, line) =
-                                                postit_palette(draft.color);
-                                            let date_color =
-                                                Color32::from_rgba_unmultiplied(
-                                                    ink.r(), ink.g(), ink.b(), 180,
-                                                );
-                                            let mut text_job =
-                                                egui::text::LayoutJob::single_section(
-                                                    draft.text.clone(),
-                                                    egui::TextFormat {
-                                                        font_id: FontId::proportional(15.0),
-                                                        color: ink,
-                                                        ..Default::default()
-                                                    },
-                                                );
-                                            text_job.wrap.max_width = (width - 30.0).max(80.0);
-                                            let galley =
-                                                ui.painter().layout_job(text_job);
-                                            let height = (galley.size().y
-                                                + 28.0
-                                                + date_height)
-                                                .max(220.0);
-                                            let (rect, response) = ui.allocate_exact_size(
-                                                Vec2::new(width, height),
-                                                Sense::click(),
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(view_rect), |ui| {
+                                ui.set_clip_rect(view_rect);
+                                if let Some(color) = postit_color_picker(ui, draft.color) {
+                                    color_choice = Some(color);
+                                }
+                                ui.add_space(6.0);
+                                let date_height = if draft.date.is_some() { 20.0 } else { 0.0 };
+                                let max_card_h = 22.0 * 20.0 + 44.0 + date_height;
+                                egui::ScrollArea::vertical()
+                                    .id_salt("postit-view-scroll")
+                                    .max_height(max_card_h)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        let width = ui.available_width();
+                                        let (card_bg, ink, line) = postit_palette(draft.color);
+                                        let date_color = Color32::from_rgba_unmultiplied(
+                                            ink.r(),
+                                            ink.g(),
+                                            ink.b(),
+                                            180,
+                                        );
+                                        let mut text_job = egui::text::LayoutJob::single_section(
+                                            draft.text.clone(),
+                                            egui::TextFormat {
+                                                font_id: FontId::proportional(15.0),
+                                                color: ink,
+                                                ..Default::default()
+                                            },
+                                        );
+                                        text_job.wrap.max_width = (width - 30.0).max(80.0);
+                                        let galley = ui.painter().layout_job(text_job);
+                                        let height =
+                                            (galley.size().y + 28.0 + date_height).max(220.0);
+                                        let (rect, response) = ui.allocate_exact_size(
+                                            Vec2::new(width, height),
+                                            Sense::click(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            egui::CornerRadius::same(16),
+                                            card_bg,
+                                        );
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            egui::CornerRadius::same(16),
+                                            Stroke::new(1.0, theme::outline_variant()),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        let mut line_y = rect.top() + 32.0;
+                                        while line_y < rect.bottom() - 8.0 {
+                                            ui.painter().line_segment(
+                                                [
+                                                    Pos2::new(rect.left() + 8.0, line_y),
+                                                    Pos2::new(rect.right() - 8.0, line_y),
+                                                ],
+                                                Stroke::new(1.0, line),
                                             );
-                                            ui.painter().rect_filled(
-                                                rect,
-                                                egui::CornerRadius::same(16),
-                                                card_bg,
+                                            line_y += 22.0;
+                                        }
+                                        if let Some(date) = &draft.date {
+                                            ui.painter().text(
+                                                Pos2::new(rect.center().x, rect.top() + 6.0),
+                                                Align2::CENTER_TOP,
+                                                date,
+                                                FontId::proportional(11.0),
+                                                date_color,
                                             );
-                                            ui.painter().rect_stroke(
-                                                rect,
-                                                egui::CornerRadius::same(16),
-                                                Stroke::new(1.0, theme::outline_variant()),
-                                                egui::StrokeKind::Inside,
-                                            );
-                                            let mut line_y = rect.top() + 32.0;
-                                            while line_y < rect.bottom() - 8.0 {
-                                                ui.painter().line_segment(
-                                                    [
-                                                        Pos2::new(
-                                                            rect.left() + 8.0,
-                                                            line_y,
-                                                        ),
-                                                        Pos2::new(
-                                                            rect.right() - 8.0,
-                                                            line_y,
-                                                        ),
-                                                    ],
-                                                    Stroke::new(1.0, line),
-                                                );
-                                                line_y += 22.0;
-                                            }
-                                            if let Some(date) = &draft.date {
-                                                ui.painter().text(
-                                                    Pos2::new(
-                                                        rect.center().x,
-                                                        rect.top() + 6.0,
-                                                    ),
-                                                    Align2::CENTER_TOP,
-                                                    date,
-                                                    FontId::proportional(11.0),
-                                                    date_color,
-                                                );
-                                            }
-                                            ui.painter().galley(
-                                                Pos2::new(
-                                                    rect.left() + 14.0,
-                                                    rect.top() + 14.0 + date_height,
-                                                ),
-                                                galley,
-                                                ink,
-                                            );
-                                            if response.clicked() {
-                                                edit_requested = true;
-                                            }
-                                        });
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Tocca il post-it per modificare",
-                                        )
+                                        }
+                                        ui.painter().galley(
+                                            Pos2::new(
+                                                rect.left() + 14.0,
+                                                rect.top() + 14.0 + date_height,
+                                            ),
+                                            galley,
+                                            ink,
+                                        );
+                                        if response.clicked() {
+                                            edit_requested = true;
+                                        }
+                                    });
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new("Tocca il post-it per modificare")
                                         .size(11.0)
                                         .color(theme::fg_alpha(190)),
-                                    );
-                                },
-                            );
+                                );
+                            });
                         }
                     });
                 });
@@ -5097,11 +5205,7 @@ impl LauncherApp {
             if let Some(color) = color_choice {
                 draft.color = color.min(3);
                 if let Some(id) = draft.id {
-                    if let Some(note) = self
-                        .written_notes
-                        .iter_mut()
-                        .find(|note| note.id == id)
-                    {
+                    if let Some(note) = self.written_notes.iter_mut().find(|note| note.id == id) {
                         note.color = draft.color;
                     }
                     self.mark_dirty();
@@ -5235,10 +5339,7 @@ impl LauncherApp {
                     let _ = ui.interact(screen, Id::new("audio-color-block"), Sense::click());
                     let panel = Rect::from_center_size(
                         screen.center(),
-                        Vec2::new(
-                            (screen.width() - 36.0).clamp(260.0, 430.0),
-                            340.0,
-                        ),
+                        Vec2::new((screen.width() - 36.0).clamp(260.0, 430.0), 340.0),
                     );
                     ui.painter().rect_filled(
                         panel,
@@ -5251,76 +5352,70 @@ impl LauncherApp {
                         Stroke::new(1.0, theme::outline_variant()),
                         egui::StrokeKind::Inside,
                     );
-                    ui.scope_builder(
-                        egui::UiBuilder::new().max_rect(panel.shrink(18.0)),
-                        |ui| {
-                            ui.label(
-                                egui::RichText::new("Colore nota audio")
-                                    .size(22.0)
-                                    .strong()
-                                    .color(theme::on_surface()),
-                            );
-                            ui.label(
-                                egui::RichText::new(&name)
-                                    .size(11.0)
-                                    .color(theme::fg_alpha(170)),
-                            );
-                            ui.add_space(8.0);
-                            ui.label(
-                                egui::RichText::new("Colori")
-                                    .size(11.0)
-                                    .color(theme::fg_alpha(170)),
-                            );
-                            let palette = audio_palette();
-                            ui.horizontal_wrapped(|ui| {
-                                for swatch in palette {
-                                    let (rect, response) = ui.allocate_exact_size(
-                                        Vec2::splat(28.0),
-                                        Sense::click(),
-                                    );
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        egui::CornerRadius::same(12),
-                                        swatch,
-                                    );
-                                    let selected = color == swatch;
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        egui::CornerRadius::same(12),
-                                        Stroke::new(
-                                            if selected { 3.0 } else { 1.0 },
-                                            if selected {
-                                                theme::primary()
-                                            } else {
-                                                theme::outline_variant()
-                                            },
-                                        ),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    if response.clicked() {
-                                        color = swatch;
-                                    }
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(panel.shrink(18.0)), |ui| {
+                        ui.label(
+                            egui::RichText::new("Colore nota audio")
+                                .size(22.0)
+                                .strong()
+                                .color(theme::on_surface()),
+                        );
+                        ui.label(
+                            egui::RichText::new(&name)
+                                .size(11.0)
+                                .color(theme::fg_alpha(170)),
+                        );
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new("Colori")
+                                .size(11.0)
+                                .color(theme::fg_alpha(170)),
+                        );
+                        let palette = audio_palette();
+                        ui.horizontal_wrapped(|ui| {
+                            for swatch in palette {
+                                let (rect, response) =
+                                    ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                                ui.painter().rect_filled(
+                                    rect,
+                                    egui::CornerRadius::same(12),
+                                    swatch,
+                                );
+                                let selected = color == swatch;
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    egui::CornerRadius::same(12),
+                                    Stroke::new(
+                                        if selected { 3.0 } else { 1.0 },
+                                        if selected {
+                                            theme::primary()
+                                        } else {
+                                            theme::outline_variant()
+                                        },
+                                    ),
+                                    egui::StrokeKind::Inside,
+                                );
+                                if response.clicked() {
+                                    color = swatch;
                                 }
-                            });
-                            ui.add_space(10.0);
-                            ui.horizontal_wrapped(|ui| {
-                                if m3_primary_button(ui, "Salva") {
-                                    save = true;
-                                }
-                                if m3_tonal_button(ui, "Ripristina") {
-                                    reset = true;
-                                }
-                                if m3_tonal_button(ui, "Annulla") {
-                                    cancel = true;
-                                }
-                            });
-                        },
-                    );
+                            }
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if m3_primary_button(ui, "Salva") {
+                                save = true;
+                            }
+                            if m3_tonal_button(ui, "Ripristina") {
+                                reset = true;
+                            }
+                            if m3_tonal_button(ui, "Annulla") {
+                                cancel = true;
+                            }
+                        });
+                    });
                 });
 
             if save {
-                self.audio_colors
-                    .insert(name, rgb_from_color(color));
+                self.audio_colors.insert(name, rgb_from_color(color));
                 self.audio_color_editor = None;
                 self.mark_dirty();
                 self.flush_state();
@@ -5360,8 +5455,7 @@ impl LauncherApp {
         let anchor = Align2::CENTER_TOP;
         let anchor_offset = Vec2::new(0.0, self.safe_top + 8.0);
         let list_max_height = ((screen.height() * 0.55).max(200.0)).min(
-            (screen.height() - keyboard - self.safe_top - self.safe_bottom - 150.0)
-                .max(140.0),
+            (screen.height() - keyboard - self.safe_top - self.safe_bottom - 150.0).max(140.0),
         );
 
         let window_width = ((screen.width() * 0.86).min(440.0)).max(220.0);
@@ -5386,11 +5480,8 @@ impl LauncherApp {
                     } else {
                         theme::secondary_container()
                     };
-                    ui.painter().rect_filled(
-                        info_rect,
-                        egui::CornerRadius::same(18),
-                        info_fill,
-                    );
+                    ui.painter()
+                        .rect_filled(info_rect, egui::CornerRadius::same(18), info_fill);
                     ui.painter().text(
                         info_rect.center(),
                         Align2::CENTER_CENTER,
@@ -5399,11 +5490,7 @@ impl LauncherApp {
                         theme::primary(),
                     );
                     info_response.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            true,
-                            "Informazioni su H2O",
-                        )
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "Informazioni su H2O")
                     });
                     if info_response.clicked() {
                         self.show_info = true;
@@ -5414,42 +5501,35 @@ impl LauncherApp {
                             .strong()
                             .color(theme::on_surface()),
                     );
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            let (close_rect, close_response) =
-                                ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
-                            let close_fill = if close_response.is_pointer_button_down_on() {
-                                theme::primary_container()
-                            } else if close_response.hovered() {
-                                theme::surface_container_highest()
-                            } else {
-                                theme::secondary_container()
-                            };
-                            ui.painter().rect_filled(
-                                close_rect,
-                                egui::CornerRadius::same(18),
-                                close_fill,
-                            );
-                            paint_icon(
-                                ui.painter(),
-                                IconGlyph::Close,
-                                close_rect.center(),
-                                16.0,
-                                theme::on_surface_variant(),
-                            );
-                            close_response.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Button,
-                                    true,
-                                    "Chiudi",
-                                )
-                            });
-                            if close_response.clicked() {
-                                close_requested = true;
-                            }
-                        },
-                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (close_rect, close_response) =
+                            ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                        let close_fill = if close_response.is_pointer_button_down_on() {
+                            theme::primary_container()
+                        } else if close_response.hovered() {
+                            theme::surface_container_highest()
+                        } else {
+                            theme::secondary_container()
+                        };
+                        ui.painter().rect_filled(
+                            close_rect,
+                            egui::CornerRadius::same(18),
+                            close_fill,
+                        );
+                        paint_icon(
+                            ui.painter(),
+                            IconGlyph::Close,
+                            close_rect.center(),
+                            16.0,
+                            theme::on_surface_variant(),
+                        );
+                        close_response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, "Chiudi")
+                        });
+                        if close_response.clicked() {
+                            close_requested = true;
+                        }
+                    });
                 });
                 ui.add_space(2.0);
                 let tabs: &[&str] = match self.settings_scope {
@@ -5471,11 +5551,7 @@ impl LauncherApp {
                 if !tabs.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         for (index, label) in tabs.iter().enumerate() {
-                            if m3_filter_chip(
-                                ui,
-                                label,
-                                self.settings_tab as usize == index,
-                            ) {
+                            if m3_filter_chip(ui, label, self.settings_tab as usize == index) {
                                 self.settings_tab = index as u8;
                             }
                         }
@@ -5728,10 +5804,7 @@ impl LauncherApp {
         ui.label("Lettura e testo");
         ui.add_space(4.0);
         let mut dyslexic = self.dyslexic_font;
-        if ui
-            .checkbox(&mut dyslexic, "Font OpenDyslexic")
-            .changed()
-        {
+        if ui.checkbox(&mut dyslexic, "Font OpenDyslexic").changed() {
             self.dyslexic_font = dyslexic;
             install_fonts(ctx, dyslexic);
             self.mark_dirty();
@@ -5759,10 +5832,7 @@ impl LauncherApp {
         }
 
         ui.add_space(10.0);
-        ui.label(format!(
-            "Dimensione icone: {:.0}%",
-            self.icon_scale * 100.0
-        ));
+        ui.label(format!("Dimensione icone: {:.0}%", self.icon_scale * 100.0));
         let mut scale = self.icon_scale;
         if ui
             .add(egui::Slider::new(&mut scale, 0.8..=1.4).show_value(false))
@@ -5787,11 +5857,7 @@ impl LauncherApp {
         ui.add_space(10.0);
         ui.label("Terza schermata");
         let mut letters_open = self.letters_open;
-        ui.radio_value(
-            &mut letters_open,
-            true,
-            "Sempre aperta (A–Z continuo)",
-        );
+        ui.radio_value(&mut letters_open, true, "Sempre aperta (A–Z continuo)");
         ui.radio_value(
             &mut letters_open,
             false,
@@ -5822,11 +5888,8 @@ impl LauncherApp {
             ui.add_space(8.0);
             ui.label("Colore data");
             let (swatch, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-            ui.painter().rect_filled(
-                swatch,
-                egui::CornerRadius::same(4),
-                theme::accent(),
-            );
+            ui.painter()
+                .rect_filled(swatch, egui::CornerRadius::same(4), theme::accent());
             ui.painter().rect_stroke(
                 swatch,
                 egui::CornerRadius::same(4),
@@ -5841,10 +5904,7 @@ impl LauncherApp {
         });
 
         ui.add_space(6.0);
-        ui.label(format!(
-            "Dimensione ora: {:.0}%",
-            self.clock_scale * 100.0
-        ));
+        ui.label(format!("Dimensione ora: {:.0}%", self.clock_scale * 100.0));
         let mut clock_scale = self.clock_scale;
         if ui
             .add(egui::Slider::new(&mut clock_scale, 0.5..=1.5).show_value(false))
@@ -5895,16 +5955,9 @@ impl LauncherApp {
         );
         ui.add_space(4.0);
         let mut start_page = self.start_page;
-        for (index, label) in [
-            "Home",
-            "Spesso",
-            "Tutte le app",
-            "Note",
-            "Risorse",
-            "Cerca",
-        ]
-        .iter()
-        .enumerate()
+        for (index, label) in ["Home", "Spesso", "Tutte le app", "Note", "Risorse", "Cerca"]
+            .iter()
+            .enumerate()
         {
             ui.radio_value(&mut start_page, index, *label);
         }
@@ -5935,18 +5988,11 @@ impl LauncherApp {
         ] {
             let palette = theme.palette();
             ui.horizontal(|ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, egui::CornerRadius::same(6), palette.bg_top);
                 ui.painter().rect_filled(
-                    rect,
-                    egui::CornerRadius::same(6),
-                    palette.bg_top,
-                );
-                ui.painter().rect_filled(
-                    Rect::from_min_size(
-                        rect.min + Vec2::new(4.0, 4.0),
-                        Vec2::new(14.0, 6.0),
-                    ),
+                    Rect::from_min_size(rect.min + Vec2::new(4.0, 4.0), Vec2::new(14.0, 6.0)),
                     egui::CornerRadius::same(2),
                     palette.accent,
                 );
@@ -6027,28 +6073,14 @@ impl LauncherApp {
         if let Some((width, height, rgba)) = decode_image(include_bytes!(
             "../app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
         )) {
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [width as usize, height as usize],
-                &rgba,
-            );
-            self.info_logo = Some(ctx.load_texture(
-                "h2o-info-logo",
-                image,
-                TextureOptions::LINEAR,
-            ));
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
+            self.info_logo = Some(ctx.load_texture("h2o-info-logo", image, TextureOptions::LINEAR));
         }
-        if let Some((width, height, rgba)) =
-            decode_image(include_bytes!("../tuxlab-site.jpeg"))
-        {
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [width as usize, height as usize],
-                &rgba,
-            );
-            self.info_site = Some(ctx.load_texture(
-                "h2o-info-site",
-                image,
-                TextureOptions::LINEAR,
-            ));
+        if let Some((width, height, rgba)) = decode_image(include_bytes!("../tuxlab-site.jpeg")) {
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
+            self.info_site = Some(ctx.load_texture("h2o-info-site", image, TextureOptions::LINEAR));
         }
     }
 
@@ -6130,8 +6162,7 @@ impl LauncherApp {
             let selected = self.favorites.iter().any(|item| item == &package);
             let mut checked = selected;
             let enabled = selected || self.favorites.len() < MAX_FAVORITES;
-            let response =
-                ui.add_enabled(enabled, egui::Checkbox::new(&mut checked, label));
+            let response = ui.add_enabled(enabled, egui::Checkbox::new(&mut checked, label));
             if response.changed() {
                 toggles.push((package, checked));
             }
@@ -6165,8 +6196,7 @@ impl LauncherApp {
             let selected = self.frequent.iter().any(|item| item == &package);
             let mut checked = selected;
             let enabled = selected || self.frequent.len() < MAX_FREQUENT;
-            let response =
-                ui.add_enabled(enabled, egui::Checkbox::new(&mut checked, label));
+            let response = ui.add_enabled(enabled, egui::Checkbox::new(&mut checked, label));
             if response.changed() {
                 toggles.push((package, checked));
             }
@@ -6191,10 +6221,8 @@ impl LauncherApp {
         ui.add_space(18.0);
         ui.separator();
         ui.add_space(2.0);
-        let (divider_rect, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), 3.0),
-            Sense::hover(),
-        );
+        let (divider_rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.0), Sense::hover());
         ui.painter().rect_filled(
             divider_rect,
             egui::CornerRadius::same(2),
@@ -6254,11 +6282,7 @@ impl LauncherApp {
             ) {
                 self.set_background_mode(BackgroundMode::Image);
             }
-            if m3_filter_chip(
-                ui,
-                "Colore",
-                self.background_mode == BackgroundMode::Color,
-            ) {
+            if m3_filter_chip(ui, "Colore", self.background_mode == BackgroundMode::Color) {
                 self.set_background_mode(BackgroundMode::Color);
             }
         });
@@ -6276,11 +6300,8 @@ impl LauncherApp {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            for (index, (name, label, _)) in
-                                BUILTIN_WALLPAPERS.iter().enumerate()
-                            {
-                                let selected =
-                                    self.builtin_background.as_deref() == Some(*name);
+                            for (index, (name, label, _)) in BUILTIN_WALLPAPERS.iter().enumerate() {
+                                let selected = self.builtin_background.as_deref() == Some(*name);
                                 ui.vertical(|ui| {
                                     let (rect, response) = ui.allocate_exact_size(
                                         Vec2::new(108.0, 74.0),
@@ -6290,10 +6311,7 @@ impl LauncherApp {
                                         ui.painter().image(
                                             texture.id(),
                                             rect,
-                                            Rect::from_min_max(
-                                                Pos2::ZERO,
-                                                Pos2::new(1.0, 1.0),
-                                            ),
+                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                                             theme::image_tint(255),
                                         );
                                     }
@@ -6310,15 +6328,13 @@ impl LauncherApp {
                                         ),
                                         egui::StrokeKind::Inside,
                                     );
-                                    ui.label(
-                                        egui::RichText::new(*label)
-                                            .size(11.0)
-                                            .color(if selected {
-                                                theme::on_surface()
-                                            } else {
-                                                theme::on_surface_variant()
-                                            }),
-                                    );
+                                    ui.label(egui::RichText::new(*label).size(11.0).color(
+                                        if selected {
+                                            theme::on_surface()
+                                        } else {
+                                            theme::on_surface_variant()
+                                        },
+                                    ));
                                     if response.clicked() {
                                         chosen = Some(*name);
                                     }
@@ -6379,7 +6395,8 @@ impl LauncherApp {
                 for color in colors {
                     let (rect, response) =
                         ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
-                    ui.painter().rect_filled(rect, egui::CornerRadius::same(12), color);
+                    ui.painter()
+                        .rect_filled(rect, egui::CornerRadius::same(12), color);
                     if self.background_base == color {
                         ui.painter().rect_stroke(
                             rect,
@@ -6432,19 +6449,16 @@ impl LauncherApp {
                     self.set_background_shade(shade);
                 }
             });
-            let (preview, _) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), 26.0),
-                Sense::hover(),
-            );
-            ui.painter().rect_filled(
-                preview,
-                egui::CornerRadius::same(6),
-                self.background_color,
-            );
+            let (preview, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
+            ui.painter()
+                .rect_filled(preview, egui::CornerRadius::same(6), self.background_color);
             ui.label(
-                egui::RichText::new("Trascina o usa i pulsanti: il riquadro mostra il colore finale.")
-                    .size(11.0)
-                    .color(theme::fg_alpha(190)),
+                egui::RichText::new(
+                    "Trascina o usa i pulsanti: il riquadro mostra il colore finale.",
+                )
+                .size(11.0)
+                .color(theme::fg_alpha(190)),
             );
         }
 
@@ -6490,7 +6504,9 @@ impl LauncherApp {
                 response.request_focus();
             }
             let can_create = !self.new_folder_name.trim().is_empty();
-            let create = ui.add_enabled(can_create, egui::Button::new("Crea")).clicked()
+            let create = ui
+                .add_enabled(can_create, egui::Button::new("Crea"))
+                .clicked()
                 || (response.lost_focus()
                     && can_create
                     && ui.input(|input| input.key_pressed(egui::Key::Enter)));
@@ -6574,8 +6590,7 @@ impl LauncherApp {
         for index in 0..self.folders.len() {
             let name = self.folders[index].name.clone();
             let count = self.folders[index].apps.len();
-            let selected_apps: HashSet<String> =
-                self.folders[index].apps.iter().cloned().collect();
+            let selected_apps: HashSet<String> = self.folders[index].apps.iter().cloned().collect();
             let header = format!("{name} ({count} app)");
             let selected_snapshot = selected_apps.clone();
             let frequent_ref = &frequent;
@@ -6583,9 +6598,7 @@ impl LauncherApp {
                 .default_open(false)
                 .show(ui, |ui| {
                     for (package, label) in &all_apps {
-                        if !frequent_ref.contains(package)
-                            && !selected_snapshot.contains(package)
-                        {
+                        if !frequent_ref.contains(package) && !selected_snapshot.contains(package) {
                             continue;
                         }
                         let mut checked = selected_snapshot.contains(package);
@@ -6626,6 +6639,7 @@ impl eframe::App for LauncherApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         theme::set_current(self.theme);
         self.poll(ctx);
+        self.sync_search_notes();
         self.search.logic(ctx);
 
         if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -6661,15 +6675,12 @@ impl eframe::App for LauncherApp {
             .unwrap_or((0.0, 0.0));
         let smoothing = 1.0 - (-(dt as f64) * 7.0).exp();
         self.traffic_up_smooth += (target_up - self.traffic_up_smooth) * smoothing;
-        self.traffic_down_smooth +=
-            (target_down - self.traffic_down_smooth) * smoothing;
+        self.traffic_down_smooth += (target_down - self.traffic_down_smooth) * smoothing;
         if self.target_page == 4 {
             ctx.request_repaint();
         }
 
-        if self.target_page == 4
-            && now - self.last_resource_sample > 1.0
-            && !self.resource_loading
+        if self.target_page == 4 && now - self.last_resource_sample > 1.0 && !self.resource_loading
         {
             self.last_resource_sample = now;
             self.resource_loading = true;
@@ -6691,10 +6702,7 @@ impl eframe::App for LauncherApp {
             }
         }
 
-        if self.show_settings
-            || self.note_editor.is_some()
-            || self.search.keyboard_active()
-        {
+        if self.show_settings || self.note_editor.is_some() || self.search.keyboard_active() {
             if now - self.last_keyboard_check > 0.25 {
                 self.last_keyboard_check = now;
                 if let Some(inset) = bridge::keyboard_inset() {
@@ -6706,9 +6714,7 @@ impl eframe::App for LauncherApp {
             self.keyboard_height = 0.0;
         }
 
-        if self.background_mode == BackgroundMode::Image
-            && now - self.last_background_check > 1.0
-        {
+        if self.background_mode == BackgroundMode::Image && now - self.last_background_check > 1.0 {
             self.last_background_check = now;
             if !self.background_loading {
                 if let Some(stamp) = bridge::background_stamp() {
@@ -6760,9 +6766,7 @@ impl eframe::App for LauncherApp {
                     }
                 }
             }
-            if self.audio_recording.is_some()
-                && bridge::is_audio_recording() == Some(false)
-            {
+            if self.audio_recording.is_some() && bridge::is_audio_recording() == Some(false) {
                 let interrupted = self.audio_recording.take();
                 if self.dictation_to_note {
                     if let Some(name) = interrupted {
@@ -6800,11 +6804,7 @@ impl eframe::App for LauncherApp {
                         if dictation {
                             let mut appended = false;
                             if let Some(text) = result {
-                                let text = text
-                                    .trim()
-                                    .chars()
-                                    .take(2000)
-                                    .collect::<String>();
+                                let text = text.trim().chars().take(2000).collect::<String>();
                                 if !text.is_empty() {
                                     if let Some(draft) = &mut self.note_editor {
                                         if !draft.text.is_empty()
@@ -6831,8 +6831,7 @@ impl eframe::App for LauncherApp {
                             self.dictation_pcm = None;
                             self.dictation_to_note = false;
                         } else if let Some(text) = result {
-                            let text =
-                                text.trim().chars().take(2000).collect::<String>();
+                            let text = text.trim().chars().take(2000).collect::<String>();
                             if !text.is_empty() {
                                 let id = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
@@ -6845,18 +6844,21 @@ impl eframe::App for LauncherApp {
                                         text,
                                         date: today_label(),
                                         color: 0,
+                                        favorite: false,
+                                        audio_source: Some(name.clone()),
                                     },
                                 );
+                                sort_written_notes(&mut self.written_notes);
                                 self.written_notes.truncate(100);
+                                self.search_notes_dirty = true;
                                 self.transcribed_audio.insert(name.clone());
                                 if self.audio_playing.as_deref() == Some(name.as_str()) {
                                     self.audio_playing = None;
                                     self.audio_paused = false;
                                 }
                                 self.refresh_audio_notes();
-                                self.audio_message = Some(
-                                    "Trascrizione salvata; audio conservato".to_string(),
-                                );
+                                self.audio_message =
+                                    Some("Trascrizione salvata; audio conservato".to_string());
                                 self.mark_dirty();
                                 self.flush_state();
                             }
@@ -6886,13 +6888,9 @@ impl eframe::App for LauncherApp {
                         transcribe::clear();
                     }
                     _ => {
-                        let timeout = if self.dictation_to_note
-                            && self.dictation_pcm.is_some()
-                        {
+                        let timeout = if self.dictation_to_note && self.dictation_pcm.is_some() {
                             900.0
-                        } else if self.transcribing_engine
-                            == Some(TranscriptionEngine::Whisper)
-                        {
+                        } else if self.transcribing_engine == Some(TranscriptionEngine::Whisper) {
                             600.0
                         } else {
                             180.0
@@ -6908,8 +6906,7 @@ impl eframe::App for LauncherApp {
                                 self.refresh_audio_notes();
                                 self.dictation_to_note = false;
                             } else {
-                                self.audio_message =
-                                    Some("Trascrizione scaduta".to_string());
+                                self.audio_message = Some("Trascrizione scaduta".to_string());
                             }
                             self.transcribing = None;
                             self.transcribing_engine = None;
@@ -6986,6 +6983,12 @@ impl eframe::App for LauncherApp {
         self.paint_background(ui, screen);
         self.update_swipe(&ctx, screen.width());
         self.draw_pages(ui, screen, &mut actions);
+        if let Some(open) = self.search.take_note_open() {
+            match open {
+                search::SearchOpen::PostIt(id) => actions.push(Action::OpenSearchPostIt(id)),
+                search::SearchOpen::AudioNote(name) => actions.push(Action::OpenSearchAudio(name)),
+            }
+        }
         self.update_drag(&ctx, screen);
         self.draw_drag_ghost(ui);
         self.draw_indicator(ui, screen, &mut actions);
@@ -7028,11 +7031,9 @@ fn m3_primary_button(ui: &mut Ui, label: &str) -> bool {
 
 fn m3_tonal_button(ui: &mut Ui, label: &str) -> bool {
     ui.add(
-        egui::Button::new(
-            egui::RichText::new(label).color(theme::on_secondary_container()),
-        )
-        .fill(theme::secondary_container())
-        .corner_radius(egui::CornerRadius::same(20)),
+        egui::Button::new(egui::RichText::new(label).color(theme::on_secondary_container()))
+            .fill(theme::secondary_container())
+            .corner_radius(egui::CornerRadius::same(20)),
     )
     .clicked()
 }
@@ -7056,14 +7057,11 @@ fn m3_filter_chip(ui: &mut Ui, label: &str, selected: bool) -> bool {
     } else {
         theme::on_surface_variant()
     };
-    let galley = ui.painter().layout_no_wrap(
-        label.to_string(),
-        FontId::proportional(13.0),
-        text_color,
-    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), FontId::proportional(13.0), text_color);
     let width = galley.size().x + 26.0;
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
     let fill = if selected {
         theme::secondary_container()
     } else if response.hovered() {
@@ -7158,11 +7156,8 @@ fn icon_button(ui: &mut Ui, glyph: IconGlyph, label: &str, destructive: bool) ->
     } else {
         theme::surface_container_low()
     };
-    ui.painter().rect_filled(
-        rect,
-        egui::CornerRadius::same(16),
-        fill,
-    );
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(16), fill);
     let color = if destructive {
         if response.hovered() {
             theme::on_error_container()
@@ -7191,13 +7186,7 @@ fn icon_button(ui: &mut Ui, glyph: IconGlyph, label: &str, destructive: bool) ->
     response.clicked()
 }
 
-fn paint_icon(
-    painter: &egui::Painter,
-    glyph: IconGlyph,
-    center: Pos2,
-    size: f32,
-    color: Color32,
-) {
+fn paint_icon(painter: &egui::Painter, glyph: IconGlyph, center: Pos2, size: f32, color: Color32) {
     let stroke = Stroke::new(1.8, color);
     let radius = size * 0.5;
 
@@ -7208,11 +7197,17 @@ fn paint_icon(
             let top = center.y - radius * 0.45;
             let bottom = center.y + radius * 0.72;
             painter.line_segment(
-                [Pos2::new(left - 2.0, top - 2.0), Pos2::new(right + 2.0, top - 2.0)],
+                [
+                    Pos2::new(left - 2.0, top - 2.0),
+                    Pos2::new(right + 2.0, top - 2.0),
+                ],
                 stroke,
             );
             painter.line_segment(
-                [Pos2::new(center.x - 3.0, top - 5.0), Pos2::new(center.x + 3.0, top - 5.0)],
+                [
+                    Pos2::new(center.x - 3.0, top - 5.0),
+                    Pos2::new(center.x + 3.0, top - 5.0),
+                ],
                 stroke,
             );
             painter.rect_stroke(
@@ -7222,11 +7217,17 @@ fn paint_icon(
                 egui::StrokeKind::Inside,
             );
             painter.line_segment(
-                [Pos2::new(center.x - 2.0, top + 4.0), Pos2::new(center.x - 2.0, bottom - 3.0)],
+                [
+                    Pos2::new(center.x - 2.0, top + 4.0),
+                    Pos2::new(center.x - 2.0, bottom - 3.0),
+                ],
                 stroke,
             );
             painter.line_segment(
-                [Pos2::new(center.x + 2.0, top + 4.0), Pos2::new(center.x + 2.0, bottom - 3.0)],
+                [
+                    Pos2::new(center.x + 2.0, top + 4.0),
+                    Pos2::new(center.x + 2.0, bottom - 3.0),
+                ],
                 stroke,
             );
         }
@@ -7262,6 +7263,29 @@ fn paint_icon(
                 stroke,
             );
         }
+        IconGlyph::Star | IconGlyph::StarFilled => {
+            let outer = radius * 0.95;
+            let inner = outer * 0.42;
+            let mut points = Vec::with_capacity(10);
+            for step in 0..10 {
+                let angle = -std::f32::consts::FRAC_PI_2 + step as f32 * std::f32::consts::PI / 5.0;
+                let point_radius = if step % 2 == 0 { outer } else { inner };
+                points.push(
+                    center + Vec2::new(angle.cos() * point_radius, angle.sin() * point_radius),
+                );
+            }
+            if matches!(glyph, IconGlyph::StarFilled) {
+                for step in 0..10 {
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![center, points[step], points[(step + 1) % 10]],
+                        color,
+                        Stroke::new(0.0, Color32::TRANSPARENT),
+                    ));
+                }
+            } else {
+                painter.add(egui::Shape::closed_line(points, Stroke::new(1.6, color)));
+            }
+        }
     }
 }
 
@@ -7292,17 +7316,8 @@ fn install_fonts(ctx: &egui::Context, dyslexic: bool) {
     ctx.set_fonts(fonts);
 }
 
-fn draw_network_gauge(
-    ui: &mut Ui,
-    width: f32,
-    label: &str,
-    bytes_per_second: f64,
-    color: Color32,
-) {
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(width, 132.0),
-        Sense::hover(),
-    );
+fn draw_network_gauge(ui: &mut Ui, width: f32, label: &str, bytes_per_second: f64, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 132.0), Sense::hover());
     ui.painter().rect_filled(
         rect,
         egui::CornerRadius::same(20),
@@ -7317,8 +7332,7 @@ fn draw_network_gauge(
     let center = Pos2::new(rect.center().x, rect.center().y + 5.0);
     let radius = (width.min(132.0) * 0.30).clamp(30.0, 47.0);
     for index in 0..12 {
-        let angle = -std::f32::consts::FRAC_PI_2
-            + index as f32 * std::f32::consts::PI / 6.0;
+        let angle = -std::f32::consts::FRAC_PI_2 + index as f32 * std::f32::consts::PI / 6.0;
         let direction = Vec2::new(angle.cos(), angle.sin());
         ui.painter().line_segment(
             [
@@ -7338,10 +7352,9 @@ fn draw_network_gauge(
     let sweep = std::f32::consts::TAU * ratio;
     let segments = (48.0 * ratio).ceil() as usize;
     for index in 0..segments {
-        let first = -std::f32::consts::FRAC_PI_2
-            + sweep * index as f32 / (48.0 * ratio).max(1.0);
-        let second = -std::f32::consts::FRAC_PI_2
-            + sweep * (index + 1) as f32 / (48.0 * ratio).max(1.0);
+        let first = -std::f32::consts::FRAC_PI_2 + sweep * index as f32 / (48.0 * ratio).max(1.0);
+        let second =
+            -std::f32::consts::FRAC_PI_2 + sweep * (index + 1) as f32 / (48.0 * ratio).max(1.0);
         ui.painter().line_segment(
             [
                 center + Vec2::new(first.cos(), first.sin()) * radius,
@@ -7351,8 +7364,7 @@ fn draw_network_gauge(
         );
     }
     let needle_angle = -std::f32::consts::FRAC_PI_2 + sweep;
-    let needle = center
-        + Vec2::new(needle_angle.cos(), needle_angle.sin()) * (radius - 8.0);
+    let needle = center + Vec2::new(needle_angle.cos(), needle_angle.sin()) * (radius - 8.0);
     ui.painter()
         .line_segment([center, needle], Stroke::new(2.5, color));
     ui.painter().circle_filled(center, 3.0, color);
@@ -7377,8 +7389,7 @@ fn traffic_ratio(bytes_per_second: f64) -> f32 {
     if bytes_per_second <= 0.0 {
         return 0.0;
     }
-    (((bytes_per_second + 1.0).log10()) / 10_000_000.0_f64.log10())
-        .clamp(0.0, 1.0) as f32
+    (((bytes_per_second + 1.0).log10()) / 10_000_000.0_f64.log10()).clamp(0.0, 1.0) as f32
 }
 
 fn format_rate(bytes_per_second: f64) -> String {
@@ -7445,21 +7456,16 @@ fn resource_card(ui: &mut Ui, width: f32, title: &str, value: &str, color: Color
     let available = (width - 20.0).max(24.0);
     let mut value_size = 19.0;
     let galley = loop {
-        let galley = ui.painter().layout_no_wrap(
-            value.to_string(),
-            FontId::proportional(value_size),
-            color,
-        );
+        let galley =
+            ui.painter()
+                .layout_no_wrap(value.to_string(), FontId::proportional(value_size), color);
         if galley.size().x <= available || value_size <= 11.0 {
             break galley;
         }
         value_size -= 1.0;
     };
     ui.painter().galley(
-        Pos2::new(
-            rect.left() + 10.0,
-            rect.bottom() - 10.0 - galley.size().y,
-        ),
+        Pos2::new(rect.left() + 10.0, rect.bottom() - 10.0 - galley.size().y),
         galley,
         color,
     );
@@ -7475,10 +7481,7 @@ fn draw_resource_chart(
     format_value: impl Fn(f32) -> String,
     current: f32,
 ) {
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), 92.0),
-        Sense::hover(),
-    );
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 92.0), Sense::hover());
     ui.painter().rect_filled(
         rect,
         egui::CornerRadius::same(16),
@@ -7510,13 +7513,9 @@ fn draw_resource_chart(
             for step in 0..4 {
                 let t = step as f32 / 4.0;
                 let value = catmull_rom(p0, p1, p2, p3, t);
-                let x = plot.left()
-                    + (index as f32 + t) / (count - 1) as f32 * plot.width();
+                let x = plot.left() + (index as f32 + t) / (count - 1) as f32 * plot.width();
                 let ratio = (value / max.max(0.0001)).clamp(0.0, 1.0);
-                points.push(Pos2::new(
-                    x,
-                    plot.bottom() - ratio * plot.height(),
-                ));
+                points.push(Pos2::new(x, plot.bottom() - ratio * plot.height()));
             }
         }
         let last = values[count - 1];
@@ -7660,13 +7659,9 @@ fn postit_color_picker(ui: &mut Ui, current: u8) -> Option<u8> {
         ui.label("Colore");
         for index in 0..4u8 {
             let (background, _, _) = postit_palette(index);
-            let (rect, response) =
-                ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-            ui.painter().rect_filled(
-                rect,
-                egui::CornerRadius::same(12),
-                background,
-            );
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::same(12), background);
             let selected = current.min(3) == index;
             ui.painter().rect_stroke(
                 rect,
@@ -7712,11 +7707,7 @@ fn apply_shade(color: Color32, shade: f32) -> Color32 {
         };
         (result * 255.0).round().clamp(0.0, 255.0) as u8
     };
-    Color32::from_rgb(
-        adjust(color.r()),
-        adjust(color.g()),
-        adjust(color.b()),
-    )
+    Color32::from_rgb(adjust(color.r()), adjust(color.g()), adjust(color.b()))
 }
 
 fn valid_audio_name(value: &str) -> bool {
@@ -7726,6 +7717,27 @@ fn valid_audio_name(value: &str) -> bool {
         && !value.contains('/')
         && !value.contains('\\')
         && !value.chars().any(|character| character.is_control())
+}
+
+fn sort_written_notes(notes: &mut Vec<WrittenNote>) {
+    notes.sort_by(|a, b| b.favorite.cmp(&a.favorite).then_with(|| b.id.cmp(&a.id)));
+}
+
+fn audio_note_created_ms(name: &str) -> u64 {
+    name.strip_prefix("audio_")
+        .and_then(|rest| rest.strip_suffix(".m4a"))
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn sort_audio_notes(notes: &mut Vec<AudioNote>, favorites: &HashSet<String>) {
+    notes.sort_by(|a, b| {
+        let a_favorite = favorites.contains(&a.name);
+        let b_favorite = favorites.contains(&b.name);
+        b_favorite
+            .cmp(&a_favorite)
+            .then_with(|| audio_note_created_ms(&b.name).cmp(&audio_note_created_ms(&a.name)))
+    });
 }
 
 fn valid_package(value: &str) -> bool {
@@ -7809,10 +7821,9 @@ fn decode_image(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut pixels = rgba.into_raw();
     if theme::is_ink() {
         for pixel in pixels.chunks_exact_mut(4) {
-            let luminance = (0.299 * pixel[0] as f32
-                + 0.587 * pixel[1] as f32
-                + 0.114 * pixel[2] as f32)
-                / 255.0;
+            let luminance =
+                (0.299 * pixel[0] as f32 + 0.587 * pixel[1] as f32 + 0.114 * pixel[2] as f32)
+                    / 255.0;
             let dark = (40.0_f32, 38.0_f32, 33.0_f32);
             let light = (232.0_f32, 227.0_f32, 214.0_f32);
             pixel[0] = (dark.0 + (light.0 - dark.0) * luminance) as u8;

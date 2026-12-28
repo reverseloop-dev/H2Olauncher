@@ -20,8 +20,7 @@ const MODEL_FILES: [&str; 5] = [
     "special_tokens_map.json",
 ];
 const DOC_EXTENSIONS: [&str; 13] = [
-    "pdf", "txt", "md", "eml", "json", "csv", "html", "htm", "log", "jpg", "jpeg", "png",
-    "webp",
+    "pdf", "txt", "md", "eml", "json", "csv", "html", "htm", "log", "jpg", "jpeg", "png", "webp",
 ];
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_CHUNKS_PER_FILE: usize = 40;
@@ -31,6 +30,20 @@ const CHUNK_CHARS: usize = 700;
 const CHUNK_OVERLAP: usize = 100;
 const MAX_HITS: usize = 20;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchOpen {
+    PostIt(u64),
+    AudioNote(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchNote {
+    pub open: SearchOpen,
+    pub kind_label: String,
+    pub title: String,
+    pub text: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct SearchHit {
     pub title: String,
@@ -39,6 +52,7 @@ pub struct SearchHit {
     pub kind: String,
     pub snippet: String,
     pub preview: String,
+    pub note_open: Option<SearchOpen>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -75,9 +89,16 @@ struct IndexChunk {
     vector: Vec<f32>,
 }
 
+struct NoteChunk {
+    item: usize,
+    text: String,
+    vector: Vec<f32>,
+}
+
 enum Job {
     Index { roots: Vec<PathBuf> },
     Query(String),
+    SetNotes(Vec<SearchNote>),
     Clear,
 }
 
@@ -134,6 +155,8 @@ pub struct SearchPage {
     preview_hit: Option<SearchHit>,
     preview_texture: Option<(String, egui::TextureHandle)>,
     preview_error: Option<String>,
+    notes: Vec<SearchNote>,
+    pending_note_open: Option<SearchOpen>,
     input_focused: bool,
     keyboard_height: f32,
     model_ready: Option<bool>,
@@ -160,9 +183,7 @@ impl SearchPage {
                     SearchSources::default()
                 }
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                SearchSources::default()
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => SearchSources::default(),
             Err(error) => {
                 log::warn!("search sources non letti: {error}");
                 SearchSources::default()
@@ -184,6 +205,10 @@ impl SearchPage {
             model: None,
             model_error: None,
             index: None,
+            notes: Vec::new(),
+            note_chunks: Vec::new(),
+            notes_embedded: true,
+            embedding_cache: HashMap::new(),
         };
         let mut status = String::new();
         if let Err(error) = thread::Builder::new()
@@ -220,12 +245,35 @@ impl SearchPage {
             preview_hit: None,
             preview_texture: None,
             preview_error: None,
+            notes: Vec::new(),
+            pending_note_open: None,
             input_focused: false,
             keyboard_height: 0.0,
             model_ready: None,
             model_error: None,
             ctx: None,
         }
+    }
+
+    pub fn set_notes(&mut self, notes: Vec<SearchNote>) {
+        if notes != self.notes {
+            self.notes = notes.clone();
+            let _ = self.worker_tx.send(Job::SetNotes(notes));
+            self.hits.retain(|hit| hit.note_open.is_none());
+            if self
+                .preview_hit
+                .as_ref()
+                .map_or(false, |hit| hit.note_open.is_some())
+            {
+                self.preview_hit = None;
+                self.preview_texture = None;
+                self.preview_error = None;
+            }
+        }
+    }
+
+    pub fn take_note_open(&mut self) -> Option<SearchOpen> {
+        self.pending_note_open.take()
     }
 
     pub fn keyboard_active(&self) -> bool {
@@ -287,8 +335,7 @@ impl SearchPage {
         let result = serde_json::to_string_pretty(&self.sources)
             .map_err(|error| error.to_string())
             .and_then(|json| {
-                fs::write(&self.sources_path, json)
-                    .map_err(|error| error.to_string())
+                fs::write(&self.sources_path, json).map_err(|error| error.to_string())
             });
         if let Err(error) = result {
             log::warn!("search sources non salvati: {error}");
@@ -630,8 +677,7 @@ impl SearchPage {
             self.save_sources();
             if remove_custom.is_none() {
                 self.options_notice = Some(
-                    "Cartelle aggiornate: premi Indicizza ora per aggiornare l'indice."
-                        .to_string(),
+                    "Cartelle aggiornate: premi Indicizza ora per aggiornare l'indice.".to_string(),
                 );
             }
         }
@@ -694,6 +740,7 @@ impl SearchPage {
                                     "La ricerca di H2O è locale: foto e documenti restano sul dispositivo e non vengono caricati online. Solo il download iniziale del modello semantico richiede connessione.",
                                     "Foto e immagini — modello visivo locale (ML Kit): riconosce oggetti e scene (es. auto, cane, mare) e legge il testo scritto nella foto (OCR). Esempio foto: cerchi «auto» e compare la foto di un'auto anche se non contiene testo; se nella foto c'è un cartello con «officina», la trovi anche cercando «officina».",
                                     "Documenti e testi — modello semantico multilingue (multilingual-e5-small) combinato con ricerca lessicale: capisce il significato, non solo le parole esatte. Esempio documento: cerchi «bolletta luce» e compare una fattura che parla di «energia elettrica» anche se non usa quelle parole; cerchi «farmacia» e trovi la ricevuta della farmacia.",
+                                    "Post-it e note audio — H2O cerca anche nel testo dei post-it e nelle trascrizioni delle note audio. I risultati sono colorati per categoria (giallo post-it, blu nota audio); tocca un risultato per aprire la nota originale. Le note audio non trascritte non hanno testo da cercare.",
                                     "Risultati: ordinati per somiglianza (punteggio); le foto mostrano una miniatura, i documenti un estratto.",
                                     "Cartelle: apri l'ingranaggio in Cerca e scegli DCIM, Pictures, Documents, Download, WhatsApp, Telegram oppure «Scegli cartella…» per una cartella personalizzata; poi premi «Indicizza ora». Formati supportati: jpg/jpeg/png/webp, pdf/txt/md/eml/json/csv/html/log.",
                                 ];
@@ -1114,10 +1161,8 @@ impl SearchPage {
                         |ui| {
                             ui.set_clip_rect(inner);
                             ui.spacing_mut().item_spacing.x = 10.0;
-                            let (icon_rect, _) = ui.allocate_exact_size(
-                                Vec2::splat(20.0),
-                                egui::Sense::hover(),
-                            );
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
                             paint_magnifier(
                                 ui.painter(),
                                 icon_rect.center(),
@@ -1126,7 +1171,7 @@ impl SearchPage {
                             );
                             let edit = egui::TextEdit::singleline(&mut self.query)
                                 .id(egui::Id::unique("search-input"))
-                                .hint_text("Cerca nei documenti…")
+                                .hint_text("Cerca in documenti, post-it e note audio…")
                                 .font(egui::FontId::proportional(16.0))
                                 .margin(egui::Margin::same(0))
                                 .frame(egui::Frame::NONE)
@@ -1218,7 +1263,7 @@ impl SearchPage {
                     }
                 } else {
                     ui.label(
-                        egui::RichText::new("Tocca un risultato per l'anteprima")
+                        egui::RichText::new("Tocca un risultato per aprirlo")
                             .size(11.0)
                             .color(crate::theme::fg_alpha(190)),
                     );
@@ -1227,7 +1272,21 @@ impl SearchPage {
                     let ctx = ui.ctx().clone();
                     let max_height = ui.available_height().max(0.0);
                     let mut clicked_hit: Option<SearchHit> = None;
-                    let draw_hit_text = |ui: &mut egui::Ui, hit: &SearchHit| {
+                    let draw_hit_text = |ui: &mut egui::Ui,
+                                         hit: &SearchHit,
+                                         fg: Color32,
+                                         soft_fg: Color32| {
+                        let note = hit.note_open.is_some();
+                        let (chip_bg, chip_fg) = if note {
+                            (crate::theme::with_alpha(fg, 36), fg)
+                        } else {
+                            (crate::theme::accent_soft(), crate::theme::on_accent())
+                        };
+                        let snippet_color = if note {
+                            fg
+                        } else {
+                            crate::theme::fg_alpha(210)
+                        };
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.with_layout(
@@ -1236,8 +1295,8 @@ impl SearchPage {
                                     m3_chip(
                                         ui,
                                         &format!("{:.3}", hit.score),
-                                        crate::theme::accent_soft(),
-                                        crate::theme::on_accent(),
+                                        chip_bg,
+                                        chip_fg,
                                         11.0,
                                     );
                                     ui.with_layout(
@@ -1248,7 +1307,7 @@ impl SearchPage {
                                                     egui::RichText::new(&hit.title)
                                                         .size(15.0)
                                                         .strong()
-                                                        .color(crate::theme::fg()),
+                                                        .color(fg),
                                                 )
                                                 .truncate(),
                                             );
@@ -1257,19 +1316,20 @@ impl SearchPage {
                                 },
                             );
                         });
+                        let meta = if note {
+                            hit.kind.clone()
+                        } else {
+                            format!("{} · {}", hit.kind, hit.path)
+                        };
                         ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!("{} · {}", hit.kind, hit.path))
-                                    .size(11.0)
-                                    .color(crate::theme::fg_alpha(165)),
-                            )
-                            .truncate(),
+                            egui::Label::new(egui::RichText::new(meta).size(11.0).color(soft_fg))
+                                .truncate(),
                         );
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(&hit.snippet)
                                     .size(12.0)
-                                    .color(crate::theme::fg_alpha(210)),
+                                    .color(snippet_color),
                             )
                             .wrap(),
                         );
@@ -1280,8 +1340,9 @@ impl SearchPage {
                             .max_height(max_height)
                             .show(ui, |ui| {
                                 for (index, hit) in hits.iter().enumerate() {
+                                    let (bg, fg, soft_fg) = result_colors(hit);
                                     let frame_out = egui::Frame::new()
-                                        .fill(crate::theme::card())
+                                        .fill(bg)
                                         .corner_radius(egui::CornerRadius::same(18))
                                         .inner_margin(egui::Margin::same(12))
                                         .stroke(egui::Stroke::new(
@@ -1340,11 +1401,11 @@ impl SearchPage {
                                                     }
                                                     ui.vertical(|ui| {
                                                         ui.set_min_width(ui.available_width());
-                                                        draw_hit_text(ui, hit);
+                                                        draw_hit_text(ui, hit, fg, soft_fg);
                                                     });
                                                 });
                                             } else {
-                                                draw_hit_text(ui, hit);
+                                                draw_hit_text(ui, hit, fg, soft_fg);
                                             }
                                         });
                                     let response = ui
@@ -1376,10 +1437,14 @@ impl SearchPage {
                             });
                     }
                     if let Some(hit) = clicked_hit {
-                        self.preview_hit = Some(hit);
-                        self.options_open = false;
-                        self.help_open = false;
-                        self.preview_error = None;
+                        if let Some(open) = hit.note_open.clone() {
+                            self.pending_note_open = Some(open);
+                        } else {
+                            self.preview_hit = Some(hit);
+                            self.options_open = false;
+                            self.help_open = false;
+                            self.preview_error = None;
+                        }
                     }
                 }
             },
@@ -1586,6 +1651,10 @@ struct Worker {
     model: Option<TextEmbedding>,
     model_error: Option<String>,
     index: Option<SearchIndex>,
+    notes: Vec<SearchNote>,
+    note_chunks: Vec<NoteChunk>,
+    notes_embedded: bool,
+    embedding_cache: HashMap<String, Vec<f32>>,
 }
 
 impl Worker {
@@ -1594,9 +1663,28 @@ impl Worker {
             match job {
                 Job::Index { roots } => self.index_docs(&roots),
                 Job::Query(query) => self.query(&query),
+                Job::SetNotes(notes) => self.set_notes(notes),
                 Job::Clear => self.clear(),
             }
         }
+    }
+
+    fn set_notes(&mut self, notes: Vec<SearchNote>) {
+        self.notes = notes;
+        self.note_chunks.clear();
+        for (item, note) in self.notes.iter().enumerate() {
+            for text in chunk_text(&note.text, MAX_CHUNKS_PER_FILE) {
+                if text.is_empty() {
+                    continue;
+                }
+                let vector = self.embedding_cache.get(&text).cloned().unwrap_or_default();
+                self.note_chunks.push(NoteChunk { item, text, vector });
+            }
+        }
+        self.notes_embedded = self
+            .note_chunks
+            .iter()
+            .all(|chunk| !chunk.vector.is_empty());
     }
 
     fn ensure_model(&mut self) -> Result<(), String> {
@@ -1972,7 +2060,8 @@ impl Worker {
             .index
             .as_ref()
             .map(|index| index.chunks.is_empty())
-            .unwrap_or(true);
+            .unwrap_or(true)
+            && self.note_chunks.is_empty();
         if is_empty {
             let _ = self.tx.send(SearchMsg::Results {
                 hits: Vec::new(),
@@ -1983,7 +2072,34 @@ impl Worker {
             return;
         }
 
-        let semantic_ready = self.ensure_model().is_ok();
+        let mut semantic_ready = self.ensure_model().is_ok();
+        if semantic_ready && !self.notes_embedded && !self.note_chunks.is_empty() {
+            let mut note_chunks = std::mem::take(&mut self.note_chunks);
+            let mut failed = false;
+            for chunk in &mut note_chunks {
+                if !chunk.vector.is_empty() {
+                    continue;
+                }
+                let text = chunk.text.clone();
+                match self.embed(&format!("passage: {text}")) {
+                    Some(vector) => {
+                        chunk.vector = vector;
+                        self.embedding_cache.insert(text, chunk.vector.clone());
+                    }
+                    None => {
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            self.note_chunks = note_chunks;
+            if failed {
+                self.notes_embedded = false;
+                semantic_ready = false;
+            } else {
+                self.notes_embedded = true;
+            }
+        }
         let mut error = if semantic_ready {
             None
         } else {
@@ -2021,7 +2137,8 @@ impl Worker {
             }
         };
 
-        let centroid = compute_centroid(&index.chunks);
+        let note_chunks = &self.note_chunks;
+        let centroid = compute_centroid(&index.chunks, note_chunks);
         let query_centered = match (&query_vector, &centroid) {
             (Some(query_vector), Some(centroid))
                 if query_vector.len() == centroid.len() && !centroid.is_empty() =>
@@ -2038,6 +2155,7 @@ impl Worker {
         };
         let semantic = query_centered.is_some();
         let mut chunk_sem = vec![0.0f32; index.chunks.len()];
+        let mut note_sem = vec![0.0f32; note_chunks.len()];
         let mut top_sem = 0.0f32;
         if let (Some(query_centered), Some(centroid)) = (&query_centered, &centroid) {
             for (chunk_index, chunk) in index.chunks.iter().enumerate() {
@@ -2054,6 +2172,25 @@ impl Worker {
                 let sem = cosine(query_centered, &centered);
                 if sem.is_finite() {
                     chunk_sem[chunk_index] = sem;
+                    if sem > top_sem {
+                        top_sem = sem;
+                    }
+                }
+            }
+            for (chunk_index, chunk) in note_chunks.iter().enumerate() {
+                if chunk.vector.is_empty() || chunk.vector.len() != centroid.len() {
+                    continue;
+                }
+                let mut centered: Vec<f32> = chunk
+                    .vector
+                    .iter()
+                    .zip(centroid.iter())
+                    .map(|(value, mean)| value - mean)
+                    .collect();
+                normalize_vector(&mut centered);
+                let sem = cosine(query_centered, &centered);
+                if sem.is_finite() {
+                    note_sem[chunk_index] = sem;
                     if sem > top_sem {
                         top_sem = sem;
                     }
@@ -2080,9 +2217,7 @@ impl Worker {
             };
             let sem_c = chunk_sem[chunk_index];
             let rank = if semantic {
-                sem_c.max(0.0)
-                    + lexical * 0.35
-                    + if matched > 0 { 0.05 } else { 0.0 }
+                sem_c.max(0.0) + lexical * 0.35 + if matched > 0 { 0.05 } else { 0.0 }
             } else {
                 lexical
             };
@@ -2094,7 +2229,37 @@ impl Worker {
             }
         }
 
-        let mut ranked: Vec<(usize, f32, usize, f32, usize)> = best
+        let mut best_notes: HashMap<usize, (f32, usize, f32, usize)> = HashMap::new();
+        let mut lexical_note_items: HashSet<usize> = HashSet::new();
+        for (chunk_index, chunk) in note_chunks.iter().enumerate() {
+            let chunk_words = word_set(&chunk.text);
+            let matched = tokens
+                .iter()
+                .filter(|token| chunk_words.contains(token.as_str()))
+                .count();
+            if matched > 0 {
+                lexical_note_items.insert(chunk.item);
+            }
+            let lexical = if tokens.is_empty() {
+                0.0
+            } else {
+                matched as f32 / tokens.len() as f32
+            };
+            let sem_c = note_sem[chunk_index];
+            let rank = if semantic {
+                sem_c.max(0.0) + lexical * 0.35 + if matched > 0 { 0.05 } else { 0.0 }
+            } else {
+                lexical
+            };
+            let entry = best_notes
+                .entry(chunk.item)
+                .or_insert((rank, chunk_index, sem_c, matched));
+            if rank > entry.0 {
+                *entry = (rank, chunk_index, sem_c, matched);
+            }
+        }
+
+        let ranked_files: Vec<(usize, f32, usize, f32, usize)> = best
             .into_iter()
             .filter(|(item, _)| *item < index.items.len())
             .filter(|(item, (_, _, sem_c, _))| {
@@ -2104,27 +2269,64 @@ impl Worker {
                 (item, rank, chunk_index, sem_c, matched)
             })
             .collect();
-        ranked.sort_by(|left, right| {
-            right
-                .1
-                .partial_cmp(&left.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| left.0.cmp(&right.0))
-        });
-        ranked.truncate(MAX_HITS);
-
-        let hits: Vec<SearchHit> = ranked
+        let ranked_notes: Vec<(usize, f32, usize, f32, usize)> = best_notes
             .into_iter()
-            .map(|(item_index, rank, chunk_index, _, _)| {
-                let item = &index.items[item_index];
-                let chunk = &index.chunks[chunk_index];
-                SearchHit {
-                    title: item.title.clone(),
-                    score: rank.clamp(0.0, 1.0),
-                    path: item.path.clone(),
-                    kind: item.kind.clone(),
-                    snippet: make_snippet(&chunk.text, &tokens, &query_lower),
-                    preview: make_preview(&chunk.text),
+            .filter(|(item, _)| *item < self.notes.len())
+            .filter(|(item, (_, _, sem_c, _))| {
+                lexical_note_items.contains(item) || (semantic && *sem_c >= threshold)
+            })
+            .map(|(item, (rank, chunk_index, sem_c, matched))| {
+                (item, rank, chunk_index, sem_c, matched)
+            })
+            .collect();
+        let mut combined: Vec<(f32, bool, usize, usize)> = Vec::new();
+        combined.extend(
+            ranked_files
+                .into_iter()
+                .map(|(item, rank, chunk_index, _, _)| (rank, false, item, chunk_index)),
+        );
+        combined.extend(
+            ranked_notes
+                .into_iter()
+                .map(|(item, rank, chunk_index, _, _)| (rank, true, item, chunk_index)),
+        );
+        combined.sort_by(|left, right| {
+            right
+                .0
+                .partial_cmp(&left.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| left.1.cmp(&right.1))
+                .then_with(|| left.2.cmp(&right.2))
+        });
+        combined.truncate(MAX_HITS);
+
+        let hits: Vec<SearchHit> = combined
+            .into_iter()
+            .map(|(rank, is_note, item_index, chunk_index)| {
+                if is_note {
+                    let note = &self.notes[item_index];
+                    let chunk = &note_chunks[chunk_index];
+                    SearchHit {
+                        title: note.title.clone(),
+                        score: rank.clamp(0.0, 1.0),
+                        path: String::new(),
+                        kind: note.kind_label.clone(),
+                        snippet: make_snippet(&chunk.text, &tokens, &query_lower),
+                        preview: make_preview(&chunk.text),
+                        note_open: Some(note.open.clone()),
+                    }
+                } else {
+                    let item = &index.items[item_index];
+                    let chunk = &index.chunks[chunk_index];
+                    SearchHit {
+                        title: item.title.clone(),
+                        score: rank.clamp(0.0, 1.0),
+                        path: item.path.clone(),
+                        kind: item.kind.clone(),
+                        snippet: make_snippet(&chunk.text, &tokens, &query_lower),
+                        preview: make_preview(&chunk.text),
+                        note_open: None,
+                    }
                 }
             })
             .collect();
@@ -2335,18 +2537,24 @@ fn cosine(left: &[f32], right: &[f32]) -> f32 {
     dot / denominator
 }
 
-fn compute_centroid(chunks: &[IndexChunk]) -> Option<Vec<f32>> {
+fn compute_centroid(chunks: &[IndexChunk], note_chunks: &[NoteChunk]) -> Option<Vec<f32>> {
     let dimension = chunks
         .iter()
-        .find(|chunk| !chunk.vector.is_empty())
-        .map(|chunk| chunk.vector.len())?;
+        .map(|chunk| &chunk.vector)
+        .chain(note_chunks.iter().map(|chunk| &chunk.vector))
+        .find(|vector| !vector.is_empty())
+        .map(|vector| vector.len())?;
     let mut sum = vec![0.0f32; dimension];
     let mut count = 0usize;
-    for chunk in chunks {
-        if chunk.vector.len() != dimension {
+    for vector in chunks
+        .iter()
+        .map(|chunk| &chunk.vector)
+        .chain(note_chunks.iter().map(|chunk| &chunk.vector))
+    {
+        if vector.len() != dimension {
             continue;
         }
-        for (total, value) in sum.iter_mut().zip(chunk.vector.iter()) {
+        for (total, value) in sum.iter_mut().zip(vector.iter()) {
             *total += *value;
         }
         count += 1;
@@ -2696,10 +2904,9 @@ fn m3_button_sized(
                     crate::theme::with_alpha(crate::theme::accent_soft(), 90)
                 }
             }
-            M3Button::Tonal => crate::theme::with_alpha(
-                crate::theme::accent(),
-                if enabled { 34 } else { 14 },
-            ),
+            M3Button::Tonal => {
+                crate::theme::with_alpha(crate::theme::accent(), if enabled { 34 } else { 14 })
+            }
             M3Button::Outlined | M3Button::Text => Color32::TRANSPARENT,
         };
         if fill != Color32::TRANSPARENT {
@@ -2726,9 +2933,7 @@ fn m3_button_sized(
                 20
             };
             let overlay = match kind {
-                M3Button::Filled => {
-                    crate::theme::with_alpha(crate::theme::on_accent(), alpha)
-                }
+                M3Button::Filled => crate::theme::with_alpha(crate::theme::on_accent(), alpha),
                 _ => crate::theme::with_alpha(crate::theme::fg(), alpha),
             };
             ui.painter().rect_filled(rect, radius, overlay);
@@ -2760,8 +2965,7 @@ fn m3_icon_button(
     };
     let radius = egui::CornerRadius::same((size / 2.0) as u8);
     if ui.is_rect_visible(rect) {
-        ui.painter()
-            .rect_filled(rect, radius, crate::theme::card());
+        ui.painter().rect_filled(rect, radius, crate::theme::card());
         if interactive && response.hovered() {
             let alpha = if response.is_pointer_button_down_on() {
                 56
@@ -2780,13 +2984,46 @@ fn m3_icon_button(
     response
 }
 
-fn m3_chip(
-    ui: &mut egui::Ui,
-    text: &str,
-    fill: Color32,
-    text_color: Color32,
-    size: f32,
-) {
+fn result_colors(hit: &SearchHit) -> (Color32, Color32, Color32) {
+    let ink = crate::theme::is_ink();
+    match &hit.note_open {
+        Some(SearchOpen::PostIt(_)) => {
+            let (bg, fg) = if ink {
+                (
+                    Color32::from_rgb(245, 242, 233),
+                    Color32::from_rgb(32, 31, 27),
+                )
+            } else {
+                (
+                    Color32::from_rgb(247, 227, 120),
+                    Color32::from_rgb(50, 44, 16),
+                )
+            };
+            (bg, fg, crate::theme::with_alpha(fg, 165))
+        }
+        Some(SearchOpen::AudioNote(_)) => {
+            let (bg, fg) = if ink {
+                (
+                    Color32::from_rgb(214, 210, 201),
+                    Color32::from_rgb(32, 31, 27),
+                )
+            } else {
+                (
+                    Color32::from_rgb(38, 68, 98),
+                    Color32::from_rgb(238, 244, 250),
+                )
+            };
+            (bg, fg, crate::theme::with_alpha(fg, 165))
+        }
+        None => (
+            crate::theme::card(),
+            crate::theme::fg(),
+            crate::theme::fg_alpha(165),
+        ),
+    }
+}
+
+fn m3_chip(ui: &mut egui::Ui, text: &str, fill: Color32, text_color: Color32, size: f32) {
     egui::Frame::new()
         .fill(fill)
         .corner_radius(egui::CornerRadius::same(10))
@@ -2819,9 +3056,7 @@ fn m3_banner(ui: &mut egui::Ui, text: &str, color: Color32, size: f32) {
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.add(
-                egui::Label::new(egui::RichText::new(text).size(size).color(color)).wrap(),
-            );
+            ui.add(egui::Label::new(egui::RichText::new(text).size(size).color(color)).wrap());
         });
 }
 
@@ -2845,8 +3080,7 @@ fn m3_text_panel(
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.add(
-                        egui::Label::new(egui::RichText::new(text).size(size).color(color))
-                            .wrap(),
+                        egui::Label::new(egui::RichText::new(text).size(size).color(color)).wrap(),
                     );
                 });
         });
@@ -2865,23 +3099,13 @@ fn m3_dialog_frame() -> egui::Frame {
 
 fn paint_magnifier(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
     let lens_center = center + Vec2::new(-1.0, -1.0);
-    painter.circle_stroke(
-        lens_center,
-        radius * 0.62,
-        egui::Stroke::new(2.0, color),
-    );
+    painter.circle_stroke(lens_center, radius * 0.62, egui::Stroke::new(2.0, color));
     let handle_start = lens_center + Vec2::new(radius * 0.44, radius * 0.44);
     let handle_end = lens_center + Vec2::new(radius * 0.95, radius * 0.95);
     painter.line_segment([handle_start, handle_end], egui::Stroke::new(2.0, color));
 }
 
-fn paint_gear(
-    painter: &egui::Painter,
-    center: Pos2,
-    radius: f32,
-    color: Color32,
-    hole: Color32,
-) {
+fn paint_gear(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32, hole: Color32) {
     use std::f32::consts::TAU;
 
     let teeth = 8;

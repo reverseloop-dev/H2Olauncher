@@ -13,13 +13,18 @@
 
 Nasce da un'esigenza personale: trascrivere post-it, note e note audio senza installare app di terze parti che potessero inviare quei contenuti all'esterno. Per questo H2O integra modelli che lavorano **direttamente sul dispositivo**: la trascrizione vocale e la ricerca semantica non richiedono servizi cloud, e la connessione serve solo al download iniziale dei modelli.
 
+Data e ora non sono widget separati: sono **integrati nel launcher** e fanno parte della Home, così orologio, data, tema e sfondo restano un tutt'uno e non serve aggiungere, spostare o gestire widget inutili.
+
 ## Punti di forza
 
 - **Privacy locale**: foto, documenti, embedding, post-it e trascrizioni restano sul telefono. Nessun invio a servizi esterni.
 - **Trascrizione vocale con tinyASR di Telegram**: H2O usa **tinyASR**, il modello ASR di Telegram, per la dettatura e la trascrizione delle note audio in italiano, inglese, spagnolo e portoghese. È il predefinito, funziona offline e offre l'anteprima live durante la dettatura.  
   [GitHub dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) · [Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR) · [benchmark](https://dkaraush.github.io/tinyasr/benchmark.html). In alternativa è disponibile **Whisper locale** per termini medici, tecnici, astronomici e vocabolario specialistico.
-- **Ricerca semantica locale**: H2O usa il modello **multilingual-e5-small** (ONNX int8) tramite [fastembed-rs](https://github.com/Anush008/fastembed-rs) per la ricerca ibrida semantica + lessicale di documenti, email (`.eml`), testi/esportazioni di chat, post-it e note audio.  
+- **Ricerca semantica locale**: H2O usa il modello **multilingual-e5-small** (ONNX int8) tramite [fastembed-rs](https://github.com/Anush008/fastembed-rs) per la ricerca ibrida semantica + lessicale di documenti, email (`.eml`), testi/esportazioni di chat, post-it e trascrizioni di note audio.  
   [Hugging Face `intfloat/multilingual-e5-small`](https://huggingface.co/intfloat/multilingual-e5-small) · [versione Xenova](https://huggingface.co/Xenova/multilingual-e5-small).
+- **Ricerca in post-it e note audio**: la ricerca include il testo dei post-it e le trascrizioni delle note audio. I risultati sono **colorati per categoria** — giallo per i post-it, blu per le note audio — e toccandoli si apre direttamente la nota originale.
+- **Preferiti e ordine delle note**: ogni post-it e nota audio ha una **stellina** accanto al cestino per aggiungerlo ai preferiti; i preferiti restano in cima alla rispettiva lista, gli altri sono ordinati dal più recente al più vecchio per data di creazione.
+- **Data e ora integrate, non widget**: orologio e data fanno parte del launcher e della Home, coordinati con tema e sfondo; nessun widget separato da aggiungere o gestire.
 - **Ricerca visiva e OCR on-device**: le foto vengono indicizzate con etichette visive e OCR di [ML Kit](https://developers.google.com/ml-kit/vision/image-labeling/android) senza caricarle online.
 - **Leggero, veloce, reattivo**: interfaccia nativa in Rust (`eframe`/`egui`), avvio rapido, ricerca ibrida semantica + lessicale e trascrizione con modelli in cache e worker persistente.
 - **Molte funzioni, pieno controllo**: sei pagine (Home/Preferiti, Usate spesso, Cartelle, Note, Risorse, Cerca), temi e sfondi, monitoraggio CPU/RAM/batteria/rete, blocco microfono e fotocamera, font OpenDyslexic.
@@ -36,7 +41,7 @@ La versione **1.1** include **temi, note con dettatura e trascrizione, e ricerca
 
 ## Home, temi e navigazione
 
-Scegli tra Default, Rosso, Blu, Verde e Ink Paper. I temi a colori coordinano quadrante e data; Ink Paper usa carta, inchiostro e una scala di grigi. La Home ospita fino a 8 preferiti. Il selettore circolare in basso consente di passare tra le sei pagine con un tocco o uno swipe.
+Scegli tra Default, Rosso, Blu, Verde e Ink Paper. I temi a colori coordinano quadrante e data; Ink Paper usa carta, inchiostro e una scala di grigi. La Home ospita fino a 8 preferiti. Il selettore circolare in basso consente di passare tra le sei pagine con un tocco o uno swipe. **Data e ora non sono widget separati**: sono integrati nella Home e coordinati con tema e sfondo, per un tutt'uno senza widget da aggiungere o gestire.
 
 <p align="center">
   <img src="docs/screenshots/home-default.webp" width="160" alt="Home Default con sfondo Mare">
@@ -57,10 +62,12 @@ La pagina **Risorse** visualizza CPU, RAM, spazio, batteria e traffico di rete c
 
 ## Note, post-it e note audio
 
-La pagina Note combina appunti rapidi e registrazioni. Puoi scegliere l’ordine delle sezioni: **“Post-it prima”** o **“Note audio prima”**. Le note audio possono essere trascritte in un post-it conservando la registrazione.
+La pagina Note combina appunti rapidi e registrazioni. Puoi scegliere l’ordine delle sezioni: **“Post-it prima”** o **“Note audio prima”**. Le note audio possono essere trascritte in un post-it conservando la registrazione. Ogni post-it e nota audio ha una **stellina** accanto al cestino per aggiungerlo ai preferiti: i preferiti restano in cima alla rispettiva lista, gli altri sono ordinati dal più recente al più vecchio per data di creazione. La ricerca include post-it e trascrizioni delle note audio e mostra i risultati colorati per categoria.
 
 - **post-it** con 4 colori, data, modifica, anteprima e altezza massima 20 righe con scroll verticale;
 - **note audio** con 6 colori e icona **tavolozza da pittore**;
+- **preferiti** con stellina accanto al cestino: preferiti in cima, poi dal più recente al più vecchio;
+- **ricerca** in post-it e trascrizioni delle note audio, con risultati colorati per categoria e apertura della nota originale;
 - **ordine sezioni** configurabile: “Post-it prima” o “Note audio prima”;
 - **dettatura e trascrizione** tinyASR (offline, predefinito, con anteprima live durante la dettatura) o Whisper locale (per termini medici, tecnici, astronomici e vocabolario specialistico).
 
@@ -98,13 +105,15 @@ Le impostazioni sono organizzate in **schede per pagina** e mostrano descrizioni
 </p>
 <p align="center"><em>Impostazioni principali, tema, sfondo e finestra Informazioni; ogni schermata spiega le opzioni disponibili. Il menu Note con le descrizioni è mostrato nella sezione precedente.</em></p>
 
-## Cerca foto e documenti
+## Cerca foto, documenti, post-it e note audio
 
-La ricerca è **locale e privata**: foto e documenti vengono analizzati e cercati sul dispositivo, non caricati online. Una ricerca può trovare immagini tramite etichette visive e testo OCR, e documenti tramite significato e corrispondenze lessicali.
+La ricerca è **locale e privata**: foto, documenti, post-it e trascrizioni delle note audio vengono analizzati e cercati sul dispositivo, non caricati online. Una ricerca può trovare immagini tramite etichette visive e testo OCR, e documenti, post-it e note audio tramite significato e corrispondenze lessicali.
+
+I risultati sono **colorati per categoria**: **giallo per i post-it**, **blu per le note audio**; foto e documenti mantengono la scheda del tema. Toccando un risultato **post-it** si apre direttamente il post-it originale; toccando un risultato **nota audio** si apre la nota audio originale. Per foto e documenti si apre l’anteprima con **Apri cartella**.
 
 Per esempio, la query **`auto`** restituisce due risultati distinti: **`foto_1`**, la foto di un’auto rossa riconosciuta dal modello visivo on-device tramite etichette/scene ML Kit (`Vehicle`/`Car`) e arricchimento in italiano; e **`sms_export`**, un messaggio di testo che ricorda “domani scade il bollo auto…” trovato con ricerca semantica e lessicale. Sono due fonti diverse che corrispondono a “auto”: **la foto non raffigura un bollo auto**. Altri esempi: **`auto che corre`** per una foto, **`farmacia`**, **`bolletta luce`** e **`contratto affitto`** per documenti e testi.
 
-I risultati mostrano una miniatura o un estratto; toccandoli si apre l’anteprima, da cui puoi usare **Apri cartella**. In Cerca puoi selezionare le cartelle da indicizzare e consultare la guida **?**.
+I risultati mostrano una miniatura o un estratto; per foto e documenti, toccandoli si apre l’anteprima, da cui puoi usare **Apri cartella**. In Cerca puoi selezionare le cartelle da indicizzare e consultare la guida **?**.
 
 <p align="center">
   <img src="docs/screenshots/search-results.webp" width="280" alt="Risultati della ricerca auto: foto_1 dell’auto rossa e sms_export sul bollo">
@@ -201,6 +210,9 @@ Foto, documenti, embedding e trascrizioni restano sul dispositivo. Solo il downl
 
 **La ricerca funziona offline?**
 Sì, dopo aver scaricato il modello semantico; anche l’analisi visiva, la ricerca e le trascrizioni avvengono sul dispositivo. Il download iniziale dei modelli richiede una connessione.
+
+**La ricerca include post-it e note audio?**
+Sì. H2O cerca nel testo dei post-it e nelle trascrizioni delle note audio, oltre che in foto e documenti. I risultati sono colorati per categoria: **giallo per i post-it**, **blu per le note audio**; toccandoli si apre la nota originale. Le note audio non trascritte non hanno testo da cercare. Le trascrizioni audio create prima di questo aggiornamento possono comparire come post-it: ritrascrivile per collegarle alla nota audio.
 
 **Quali cartelle e formati può cercare?**
 DCIM, Pictures, Documents, Download, WhatsApp, Telegram e una cartella scelta con il selettore Android; la cartella interna di H2O è sempre inclusa. Per le cartelle condivise serve l’accesso ai file. L’indicizzazione è limitata a 800 file per volta. Formati: `jpg`, `jpeg`, `png`, `webp`, `pdf`, `txt`, `md`, `eml`, `json`, `csv`, `html`, `htm` e `log`.
