@@ -1,4 +1,4 @@
-<h1 align="center">Privacy by Design · Accessibility by Design — local-first, cognitive-friendly.</h1>
+<h1 align="center">Privacy by Design -- local-first · Accessibility by Design -- cognitive-friendly.</h1>
 <p align="center"><em>Post-it, note audio trascritte e ricerca visiva/semantica on-device.</em></p>
 
 <p align="center">
