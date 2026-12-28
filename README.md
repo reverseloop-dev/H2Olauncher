@@ -18,14 +18,19 @@ Data e ora non sono widget separati: sono **integrati nel launcher** e fanno par
 ## Punti di forza
 
 - **Privacy locale**: foto, documenti, embedding, post-it e trascrizioni restano sul telefono. Nessun invio a servizi esterni.
-- **Trascrizione vocale con tinyASR di Telegram**: H2O usa **tinyASR**, il modello ASR di Telegram, per la dettatura e la trascrizione delle note audio in italiano, inglese, spagnolo e portoghese. È il predefinito, funziona offline e offre l'anteprima live durante la dettatura.  
-  [GitHub dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) · [Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR) · [benchmark](https://dkaraush.github.io/tinyasr/benchmark.html). In alternativa è disponibile **Whisper locale** per termini medici, tecnici, astronomici e vocabolario specialistico.
-- **Ricerca semantica locale**: H2O usa il modello **multilingual-e5-small** (ONNX int8) tramite [fastembed-rs](https://github.com/Anush008/fastembed-rs) per la ricerca ibrida semantica + lessicale di documenti, email (`.eml`), testi/esportazioni di chat, post-it e trascrizioni di note audio.  
-  [Hugging Face `intfloat/multilingual-e5-small`](https://huggingface.co/intfloat/multilingual-e5-small) · [versione Xenova](https://huggingface.co/Xenova/multilingual-e5-small).
+
+> [!IMPORTANT]
+> **Oltre a post-it e note audio, questi tre sono il TOP di H2O.**
+>
+> - **Trascrizione vocale con tinyASR di Telegram**: H2O usa **tinyASR**, il modello ASR di Telegram, per la dettatura e la trascrizione delle note audio in italiano, inglese, spagnolo e portoghese. È il predefinito, funziona offline e offre l'anteprima live durante la dettatura.  
+>   [GitHub dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) · [Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR) · [benchmark](https://dkaraush.github.io/tinyasr/benchmark.html). In alternativa è disponibile **Whisper locale** per termini medici, tecnici, astronomici e vocabolario specialistico.
+> - **Ricerca semantica locale**: H2O usa il modello **multilingual-e5-small** (ONNX int8) tramite [fastembed-rs](https://github.com/Anush008/fastembed-rs) per la ricerca ibrida semantica + lessicale di documenti, email (`.eml`), testi/esportazioni di chat, post-it e trascrizioni di note audio.  
+>   [Hugging Face `intfloat/multilingual-e5-small`](https://huggingface.co/intfloat/multilingual-e5-small) · [versione Xenova](https://huggingface.co/Xenova/multilingual-e5-small).
+> - **Ricerca visiva e OCR on-device**: le foto vengono indicizzate con etichette visive e OCR di [ML Kit](https://developers.google.com/ml-kit/vision/image-labeling/android) senza caricarle online.
+
 - **Ricerca in post-it e note audio**: la ricerca include il testo dei post-it e le trascrizioni delle note audio. I risultati sono **colorati per categoria** — giallo per i post-it, blu per le note audio — e toccandoli si apre direttamente la nota originale.
 - **Preferiti e ordine delle note**: ogni post-it e nota audio ha una **stellina** accanto al cestino per aggiungerlo ai preferiti; i preferiti restano in cima alla rispettiva lista, gli altri sono ordinati dal più recente al più vecchio per data di creazione.
 - **Data e ora integrate, non widget**: orologio e data fanno parte del launcher e della Home, coordinati con tema e sfondo; nessun widget separato da aggiungere o gestire.
-- **Ricerca visiva e OCR on-device**: le foto vengono indicizzate con etichette visive e OCR di [ML Kit](https://developers.google.com/ml-kit/vision/image-labeling/android) senza caricarle online.
 - **Leggero, veloce, reattivo**: interfaccia nativa in Rust (`eframe`/`egui`), avvio rapido, ricerca ibrida semantica + lessicale e trascrizione con modelli in cache e worker persistente.
 - **Molte funzioni, pieno controllo**: sei pagine (Home/Preferiti, Usate spesso, Cartelle, Note, Risorse, Cerca), temi e sfondi, monitoraggio CPU/RAM/batteria/rete, blocco microfono e fotocamera, font OpenDyslexic.
 
