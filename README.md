@@ -1,3 +1,6 @@
+<h1 align="center">Privacy by Design · Accessibility by Design — local-first, cognitive-friendly.</h1>
+<p align="center"><em>Post-it, note audio trascritte e ricerca visiva/semantica on-device.</em></p>
+
 <p align="center">
   <img src="logo.jpeg" alt="H2O Launcher — Semplice, veloce, minimalista" width="360">
 </p>
@@ -114,6 +117,15 @@ Le impostazioni sono organizzate in **schede per pagina** e mostrano descrizioni
 
 La ricerca è **locale e privata**: foto, documenti, post-it e trascrizioni delle note audio vengono analizzati e cercati sul dispositivo, non caricati online. Una ricerca può trovare immagini tramite etichette visive e testo OCR, e documenti, post-it e note audio tramite significato e corrispondenze lessicali.
 
+### Indicizzazione automatica incrementale
+
+- **Selezione cartelle** — quando selezioni o aggiungi una cartella, H2O avvia subito l’**indicizzazione totale** delle sorgenti attive; se cambi selezione, la rifà.
+- **Aggiunte successive** — finché la cartella resta selezionata, H2O controlla automaticamente le novità e indicizza solo i file nuovi o modificati, rimuovendo quelli cancellati. Non serve premere nulla.
+- **Prima di ogni ricerca** — quando una cartella esterna è selezionata e l’accesso ai file è concesso, H2O esegue un rapido controllo incrementale, così una foto appena scattata è ricercabile subito.
+- **Controllo automatico** — con una cartella esterna selezionata e accessibile, oltre al controllo prima della ricerca H2O verifica le novità all’avvio e periodicamente ogni 20 secondi.
+- **Forza indicizzazione ora** — il pulsante ricrea da zero l’indice di tutte le cartelle selezionate, utile come fallback manuale.
+- **Velocità** — i file invariati riusano etichette, OCR, testo e embedding già calcolati; il modello non viene caricato se non ci sono file nuovi o modificati.
+
 > [!IMPORTANT]
 > **La ricerca di H2O sfrutta due modelli locali complementari: uno visivo e uno semantico.**
 >
@@ -227,11 +239,14 @@ Foto, documenti, embedding e trascrizioni restano sul dispositivo. Solo il downl
 **La ricerca funziona offline?**
 Sì, dopo aver scaricato il modello semantico; anche l’analisi visiva, la ricerca e le trascrizioni avvengono sul dispositivo. Il download iniziale dei modelli richiede una connessione.
 
+**Devo premere un pulsante dopo una nuova foto?**
+No. Se la cartella (es. `DCIM`) è selezionata, H2O aggiorna l’indice automaticamente in modo incrementale: all’avvio, periodicamente e prima di ogni ricerca. Il pulsante **Forza indicizzazione ora** serve solo a ricreare tutto da zero. Se selezioni una nuova cartella, parte una prima indicizzazione totale automatica.
+
 **La ricerca include post-it e note audio?**
 Sì. H2O cerca nel testo dei post-it e nelle trascrizioni delle note audio, oltre che in foto e documenti. I risultati sono colorati per categoria: **giallo per i post-it**, **blu per le note audio**; toccandoli si apre la nota originale. Le note audio non trascritte non hanno testo da cercare. Le trascrizioni audio create prima di questo aggiornamento possono comparire come post-it: ritrascrivile per collegarle alla nota audio.
 
 **Quali cartelle e formati può cercare?**
-DCIM, Pictures, Documents, Download, WhatsApp, Telegram e una cartella scelta con il selettore Android; la cartella interna di H2O è sempre inclusa. Per le cartelle condivise serve l’accesso ai file. L’indicizzazione è limitata a 800 file per volta. Formati: `jpg`, `jpeg`, `png`, `webp`, `pdf`, `txt`, `md`, `eml`, `json`, `csv`, `html`, `htm` e `log`.
+DCIM, Pictures, Documents, Download, WhatsApp, Telegram e una cartella scelta con il selettore Android; la cartella interna di H2O è sempre inclusa. Per le cartelle condivise serve l’accesso ai file. Ogni scansione considera fino a 800 file, partendo dai più recenti. Formati: `jpg`, `jpeg`, `png`, `webp`, `pdf`, `txt`, `md`, `eml`, `json`, `csv`, `html`, `htm` e `log`.
 
 **Perché la fotocamera apre il menu Privacy?**
 Su Android 10 o successivo, un’app normale non può disattivare direttamente la fotocamera di sistema. H2O apre il menu Privacy di Android; con i privilegi Device Owner può applicare direttamente il blocco.
