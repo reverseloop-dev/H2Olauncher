@@ -29,6 +29,8 @@ const MAX_FILES: usize = 800;
 const CHUNK_CHARS: usize = 700;
 const CHUNK_OVERLAP: usize = 100;
 const MAX_HITS: usize = 20;
+const AUTO_INDEX_INTERVAL: Duration = Duration::from_secs(20);
+const PERMISSION_ERROR: &str = "Per indicizzare le cartelle selezionate abilita 'Accesso a tutti i file' nelle impostazioni ricerca.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SearchOpen {
@@ -95,8 +97,17 @@ struct NoteChunk {
     vector: Vec<f32>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexMode {
+    Incremental,
+    Full,
+}
+
 enum Job {
-    Index { roots: Vec<PathBuf> },
+    Index {
+        roots: Vec<PathBuf>,
+        mode: IndexMode,
+    },
     Query(String),
     SetNotes(Vec<SearchNote>),
     Clear,
@@ -117,6 +128,8 @@ enum SearchMsg {
         chunks: usize,
         elapsed_ms: u64,
         error: Option<String>,
+        incremental: bool,
+        changed: bool,
     },
     Cleared {
         error: Option<String>,
@@ -150,6 +163,10 @@ pub struct SearchPage {
     storage_root: PathBuf,
     all_files_access: bool,
     last_access_check: Option<Instant>,
+    last_auto_scan: Option<Instant>,
+    pending_full_index: bool,
+    queued_query: Option<String>,
+    auto_status_backup: Option<String>,
     folder_pick_pending: bool,
     options_notice: Option<String>,
     preview_hit: Option<SearchHit>,
@@ -240,6 +257,10 @@ impl SearchPage {
             storage_root,
             all_files_access,
             last_access_check: None,
+            last_auto_scan: None,
+            pending_full_index: false,
+            queued_query: None,
+            auto_status_backup: None,
             folder_pick_pending: false,
             options_notice: None,
             preview_hit: None,
@@ -290,6 +311,7 @@ impl SearchPage {
                     if self.busy {
                         self.busy = false;
                         self.status = "Worker ricerca non attivo".to_string();
+                        self.auto_status_backup = None;
                     }
                     break;
                 }
@@ -304,9 +326,17 @@ impl SearchPage {
                 } else if self.sources.custom.contains(&path) {
                     self.options_notice = Some("Cartella già presente".to_string());
                 } else {
-                    self.sources.custom.push(path.clone());
+                    self.sources.custom.push(path);
                     self.save_sources();
-                    self.options_notice = Some(format!("Cartella aggiunta: {path}"));
+                    self.pending_full_index = true;
+                    let access = crate::bridge::has_all_files_access();
+                    self.all_files_access = access;
+                    self.options_notice = Some(if access {
+                        "Cartelle aggiornate: indicizzazione automatica avviata.".to_string()
+                    } else {
+                        "Cartelle aggiornate: abilita 'Accesso a tutti i file' per avviare l'indicizzazione."
+                            .to_string()
+                    });
                 }
                 ctx.request_repaint();
             }
@@ -322,6 +352,35 @@ impl SearchPage {
                 self.last_access_check = Some(now);
             }
             ctx.request_repaint_after(Duration::from_millis(400));
+        }
+        self.try_start_pending_index();
+        if !self.busy && !self.pending_full_index && self.any_extra_selected() {
+            let now = Instant::now();
+            let due = self
+                .last_auto_scan
+                .map(|last| now.duration_since(last) >= AUTO_INDEX_INTERVAL)
+                .unwrap_or(true);
+            if due {
+                self.all_files_access = crate::bridge::has_all_files_access();
+                if self.all_files_access {
+                    let first_scan = self.last_auto_scan.is_none();
+                    let previous_status = self.status.clone();
+                    self.auto_status_backup = if first_scan {
+                        None
+                    } else {
+                        Some(previous_status)
+                    };
+                    if !self.start_index(IndexMode::Incremental) {
+                        self.auto_status_backup = None;
+                    }
+                }
+            } else if let Some(last) = self.last_auto_scan {
+                ctx.request_repaint_after(
+                    AUTO_INDEX_INTERVAL
+                        .checked_sub(last.elapsed())
+                        .unwrap_or(Duration::ZERO),
+                );
+            }
         }
         if self.busy {
             ctx.request_repaint();
@@ -357,34 +416,34 @@ impl SearchPage {
         let mut seen = HashSet::new();
         let base = &self.storage_root;
         if self.sources.dcim {
-            push_existing_root(&mut roots, &mut seen, base.join("DCIM"));
+            push_configured_root(&mut roots, &mut seen, base.join("DCIM"));
         }
         if self.sources.pictures {
-            push_existing_root(&mut roots, &mut seen, base.join("Pictures"));
+            push_configured_root(&mut roots, &mut seen, base.join("Pictures"));
         }
         if self.sources.documents {
-            push_existing_root(&mut roots, &mut seen, base.join("Documents"));
+            push_configured_root(&mut roots, &mut seen, base.join("Documents"));
         }
         if self.sources.downloads {
-            push_existing_root(&mut roots, &mut seen, base.join("Download"));
-            push_existing_root(&mut roots, &mut seen, base.join("Downloads"));
+            push_configured_root(&mut roots, &mut seen, base.join("Download"));
+            push_configured_root(&mut roots, &mut seen, base.join("Downloads"));
         }
         if self.sources.whatsapp {
-            push_existing_root(
+            push_configured_root(
                 &mut roots,
                 &mut seen,
                 base.join("Android/media/com.whatsapp/WhatsApp"),
             );
-            push_existing_root(&mut roots, &mut seen, base.join("WhatsApp"));
-            push_existing_root(
+            push_configured_root(&mut roots, &mut seen, base.join("WhatsApp"));
+            push_configured_root(
                 &mut roots,
                 &mut seen,
                 base.join("Android/media/com.whatsapp.w4b/WhatsApp"),
             );
         }
         if self.sources.telegram {
-            push_existing_root(&mut roots, &mut seen, base.join("Telegram"));
-            push_existing_root(
+            push_configured_root(&mut roots, &mut seen, base.join("Telegram"));
+            push_configured_root(
                 &mut roots,
                 &mut seen,
                 base.join("Android/media/org.telegram.messenger/Telegram"),
@@ -395,7 +454,7 @@ impl SearchPage {
                 continue;
             }
             let path = PathBuf::from(custom);
-            push_existing_root(&mut roots, &mut seen, path);
+            push_configured_root(&mut roots, &mut seen, path);
         }
         roots
     }
@@ -635,7 +694,9 @@ impl SearchPage {
                         ui.add_space(10.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                            if m3_button(ui, "Indicizza ora", !busy, M3Button::Filled).clicked() {
+                            if m3_button(ui, "Forza indicizzazione ora", !busy, M3Button::Filled)
+                                .clicked()
+                            {
                                 do_index = true;
                             }
                             if m3_button(ui, "Svuota indice", !busy, M3Button::Outlined).clicked() {
@@ -669,23 +730,30 @@ impl SearchPage {
         if let Some(index) = remove_custom {
             if index < sources.custom.len() {
                 sources.custom.remove(index);
-                self.options_notice = Some("Cartella rimossa".to_string());
             }
         }
         if sources != self.sources {
             self.sources = sources;
             self.save_sources();
-            if remove_custom.is_none() {
+            self.pending_full_index = true;
+            let access = crate::bridge::has_all_files_access();
+            self.all_files_access = access;
+            if self.any_extra_selected() && !access {
                 self.options_notice = Some(
-                    "Cartelle aggiornate: premi Indicizza ora per aggiornare l'indice.".to_string(),
+                    "Cartelle aggiornate: abilita 'Accesso a tutti i file' per avviare l'indicizzazione."
+                        .to_string(),
                 );
+            } else {
+                self.options_notice =
+                    Some("Cartelle aggiornate: indicizzazione automatica avviata.".to_string());
             }
         }
         if do_close {
             self.options_open = false;
         }
         if do_index {
-            self.start_index();
+            self.pending_full_index = false;
+            self.start_index(IndexMode::Full);
         }
         if do_clear {
             self.start_clear();
@@ -742,7 +810,7 @@ impl SearchPage {
                                     "Documenti e testi — modello semantico multilingue (multilingual-e5-small) combinato con ricerca lessicale: capisce il significato, non solo le parole esatte. Esempio documento: cerchi «bolletta luce» e compare una fattura che parla di «energia elettrica» anche se non usa quelle parole; cerchi «farmacia» e trovi la ricevuta della farmacia.",
                                     "Post-it e note audio — H2O cerca anche nel testo dei post-it e nelle trascrizioni delle note audio. I risultati sono colorati per categoria (giallo post-it, blu nota audio); tocca un risultato per aprire la nota originale. Le note audio non trascritte non hanno testo da cercare.",
                                     "Risultati: ordinati per somiglianza (punteggio); le foto mostrano una miniatura, i documenti un estratto.",
-                                    "Cartelle: apri l'ingranaggio in Cerca e scegli DCIM, Pictures, Documents, Download, WhatsApp, Telegram oppure «Scegli cartella…» per una cartella personalizzata; poi premi «Indicizza ora». Formati supportati: jpg/jpeg/png/webp, pdf/txt/md/eml/json/csv/html/log.",
+                                    "Cartelle: apri l'ingranaggio in Cerca e scegli DCIM, Pictures, Documents, Download, WhatsApp, Telegram oppure «Scegli cartella…» per una cartella personalizzata: la selezione avvia subito un'indicizzazione completa automatica; le aggiunte successive vengono indicizzate in modo incrementale e automatico. «Forza indicizzazione ora» ricostruisce tutto l'indice. Formati supportati: jpg/jpeg/png/webp, pdf/txt/md/eml/json/csv/html/log.",
                                 ];
                                 for paragraph in paragraphs {
                                     ui.horizontal_top(|ui| {
@@ -1189,19 +1257,24 @@ impl SearchPage {
                 }
                 let enter = ui.input(|input| input.key_pressed(egui::Key::Enter))
                     && (response.has_focus() || response.lost_focus());
-                if interactive && enter {
+                if interactive && enter && !busy {
                     submit = true;
                 }
 
                 ui.add_space(10.0);
                 let can_query = interactive && !busy;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     if m3_button(ui, "Cerca", can_query, M3Button::Filled).clicked() {
                         submit = true;
                     }
-                    if m3_button(ui, "Indicizza ora", interactive && !busy, M3Button::Tonal)
-                        .clicked()
+                    if m3_button(
+                        ui,
+                        "Forza indicizzazione ora",
+                        interactive && !busy,
+                        M3Button::Tonal,
+                    )
+                    .clicked()
                     {
                         start_index = true;
                     }
@@ -1462,7 +1535,8 @@ impl SearchPage {
             self.start_query();
         }
         if start_index {
-            self.start_index();
+            self.pending_full_index = false;
+            self.start_index(IndexMode::Full);
         }
     }
 
@@ -1499,6 +1573,29 @@ impl SearchPage {
             self.status = "Scrivi qualcosa da cercare".to_string();
             return;
         }
+        let all_files_access = crate::bridge::has_all_files_access();
+        self.all_files_access = all_files_access;
+        if self.any_extra_selected() && all_files_access {
+            self.error = None;
+            self.hits.clear();
+            self.thumbnails.clear();
+            self.preview_hit = None;
+            self.preview_texture = None;
+            self.preview_error = None;
+            self.semantic = false;
+            self.queued_query = Some(query);
+            if self.start_index(IndexMode::Incremental) {
+                return;
+            }
+            if let Some(query) = self.queued_query.take() {
+                self.send_query_job(query);
+            }
+            return;
+        }
+        self.send_query_job(query);
+    }
+
+    fn send_query_job(&mut self, query: String) {
         if self.worker_tx.send(Job::Query(query)).is_err() {
             self.status = "Worker ricerca non attivo".to_string();
             self.busy = false;
@@ -1515,34 +1612,57 @@ impl SearchPage {
         self.status = "Cerco…".to_string();
     }
 
-    fn start_index(&mut self) {
-        if self.busy {
+    fn try_start_pending_index(&mut self) {
+        if self.busy || !self.pending_full_index {
             return;
         }
         let all_files_access = crate::bridge::has_all_files_access();
         self.all_files_access = all_files_access;
         if self.any_extra_selected() && !all_files_access {
-            self.error = Some(
-                "Per indicizzare le cartelle selezionate abilita 'Accesso a tutti i file' nelle impostazioni ricerca."
-                    .to_string(),
-            );
-            self.status = "Indicizzazione non avviata".to_string();
+            if self.error.as_deref() != Some(PERMISSION_ERROR) {
+                self.error = Some(PERMISSION_ERROR.to_string());
+            }
             return;
+        }
+        if self.start_index(IndexMode::Full) {
+            self.pending_full_index = false;
+        }
+    }
+
+    fn start_index(&mut self, mode: IndexMode) -> bool {
+        if self.busy {
+            return false;
+        }
+        let all_files_access = crate::bridge::has_all_files_access();
+        self.all_files_access = all_files_access;
+        if self.any_extra_selected() && !all_files_access {
+            self.all_files_access = false;
+            self.error = Some(PERMISSION_ERROR.to_string());
+            self.status = "Indicizzazione non avviata".to_string();
+            return false;
         }
         let mut roots = vec![self.docs_dir.clone()];
         roots.extend(self.external_roots());
-        if self.worker_tx.send(Job::Index { roots }).is_err() {
+        if self.worker_tx.send(Job::Index { roots, mode }).is_err() {
+            self.error = Some("Worker ricerca non attivo".to_string());
             self.status = "Worker ricerca non attivo".to_string();
             self.busy = false;
-            return;
+            return false;
         }
         self.busy = true;
         self.error = None;
         self.options_notice = None;
-        self.preview_hit = None;
-        self.preview_texture = None;
-        self.preview_error = None;
-        self.status = "Indicizzo…".to_string();
+        if mode == IndexMode::Full {
+            self.preview_hit = None;
+            self.preview_texture = None;
+            self.preview_error = None;
+        }
+        self.status = match mode {
+            IndexMode::Full => "Forza indicizzazione…".to_string(),
+            IndexMode::Incremental => "Aggiorno indice…".to_string(),
+        };
+        self.last_auto_scan = Some(Instant::now());
+        true
     }
 
     fn start_clear(&mut self) {
@@ -1569,7 +1689,9 @@ impl SearchPage {
                 total,
                 chunks,
             } => {
-                self.status = format!("Indicizzo {current}/{total} · {chunks} blocchi");
+                if self.auto_status_backup.is_none() {
+                    self.status = format!("Indicizzo {current}/{total} · {chunks} blocchi");
+                }
             }
             SearchMsg::ModelState { ready, error } => {
                 self.model_ready = Some(ready);
@@ -1580,20 +1702,39 @@ impl SearchPage {
                 chunks,
                 elapsed_ms,
                 error,
+                incremental,
+                changed,
             } => {
                 self.busy = false;
                 self.item_count = items;
                 self.chunk_count = chunks;
-                self.hits.clear();
-                self.thumbnails.clear();
-                self.error = error;
-                self.status = if items == 0 {
-                    format!("Nessun documento indicizzato · {elapsed_ms} ms")
+                if incremental {
+                    if error.is_some() {
+                        self.error = error;
+                    }
+                    if let Some(previous_status) = self.auto_status_backup.take() {
+                        self.status = previous_status;
+                    } else if changed && self.hits.is_empty() {
+                        self.status = format!(
+                            "Indice aggiornato: {items} documenti, {chunks} blocchi · {elapsed_ms} ms"
+                        );
+                    }
                 } else {
-                    format!(
-                        "Indice aggiornato: {items} documenti, {chunks} blocchi · {elapsed_ms} ms"
-                    )
-                };
+                    self.auto_status_backup = None;
+                    self.hits.clear();
+                    self.thumbnails.clear();
+                    self.error = error;
+                    self.status = if items == 0 {
+                        format!("Nessun documento indicizzato · {elapsed_ms} ms")
+                    } else {
+                        format!(
+                            "Indice aggiornato: {items} documenti, {chunks} blocchi · {elapsed_ms} ms"
+                        )
+                    };
+                }
+                if let Some(query) = self.queued_query.take() {
+                    self.send_query_job(query);
+                }
             }
             SearchMsg::Cleared { error } => {
                 self.busy = false;
@@ -1603,6 +1744,8 @@ impl SearchPage {
                 self.thumbnails.clear();
                 self.error = error;
                 self.status = "Indice svuotato".to_string();
+                self.auto_status_backup = None;
+                self.last_auto_scan = Some(Instant::now());
             }
             SearchMsg::Results {
                 hits,
@@ -1661,7 +1804,7 @@ impl Worker {
     fn run(mut self) {
         while let Ok(job) = self.jobs.recv() {
             match job {
-                Job::Index { roots } => self.index_docs(&roots),
+                Job::Index { roots, mode } => self.index_docs(&roots, mode),
                 Job::Query(query) => self.query(&query),
                 Job::SetNotes(notes) => self.set_notes(notes),
                 Job::Clear => self.clear(),
@@ -1784,7 +1927,7 @@ impl Worker {
         }
     }
 
-    fn index_docs(&mut self, roots: &[PathBuf]) {
+    fn index_docs(&mut self, roots: &[PathBuf], mode: IndexMode) {
         let started = Instant::now();
         if let Err(error) = fs::create_dir_all(&self.docs_dir) {
             let error = format!(
@@ -1797,23 +1940,71 @@ impl Worker {
                 chunks: 0,
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 error: Some(error),
+                incremental: mode == IndexMode::Incremental,
+                changed: false,
             });
             return;
         }
 
+        let old_index = if mode == IndexMode::Incremental {
+            match self.index.take() {
+                Some(index) => Some(index),
+                None => match load_index(&self.index_path) {
+                    Ok(index) => index,
+                    Err(error) => {
+                        log::warn!("search index non leggibile: {error}");
+                        None
+                    }
+                },
+            }
+        } else {
+            None
+        };
+
+        let mut previous: HashMap<String, (IndexItem, Vec<IndexChunk>)> = HashMap::new();
+        if let Some(old) = old_index {
+            let SearchIndex {
+                items: old_items,
+                chunks: old_chunks,
+            } = old;
+            let mut chunks_by_item: Vec<Vec<IndexChunk>> =
+                old_items.iter().map(|_| Vec::new()).collect();
+            for chunk in old_chunks {
+                if let Some(bucket) = chunks_by_item.get_mut(chunk.item) {
+                    bucket.push(chunk);
+                }
+            }
+            for (index, item) in old_items.into_iter().enumerate() {
+                let chunks = std::mem::take(&mut chunks_by_item[index]);
+                previous.insert(item.path.clone(), (item, chunks));
+            }
+        }
+
+        let mut failed_roots: Vec<PathBuf> = Vec::new();
         let mut all_paths = Vec::new();
         for root in roots {
-            if root.is_dir() {
-                collect_docs(root, &mut all_paths);
-            } else {
+            if !root.is_dir() {
+                failed_roots.push(root.clone());
+                continue;
+            }
+            if !collect_docs(root, &mut all_paths) {
+                failed_roots.push(root.clone());
+            }
+        }
+        for root in &failed_roots {
+            let root_path = root.as_path();
+            if previous
+                .keys()
+                .any(|path| Path::new(path).starts_with(root_path))
+            {
                 log::warn!(
-                    "search: cartella ignorata (non trovata): {}",
+                    "search: cartella non accessibile, mantengo le voci esistenti: {}",
                     root.display()
                 );
             }
         }
         let mut seen_paths = HashSet::new();
-        let mut paths: Vec<PathBuf> = all_paths
+        let candidate_paths: Vec<PathBuf> = all_paths
             .into_iter()
             .filter(|path| {
                 path.extension()
@@ -1823,48 +2014,89 @@ impl Worker {
             })
             .filter(|path| seen_paths.insert(path.clone()))
             .collect();
-        let mut file_limit_exceeded = false;
-        if paths.len() > MAX_FILES {
-            paths.truncate(MAX_FILES);
-            file_limit_exceeded = true;
-        }
-        let total = paths.len();
 
-        let model_result = self.ensure_model();
-        let mut model_error = self.model_error.clone();
-        let mut embed_enabled = model_result.is_ok();
-        if let Err(error) = model_result {
-            if model_error.is_none() {
-                model_error = Some(error);
-            }
-        }
-
-        let mut index = SearchIndex::default();
-        let mut chunk_total = 0usize;
         let mut skipped = 0usize;
-        let mut truncated = false;
-
-        for (position, path) in paths.iter().enumerate() {
-            if chunk_total >= MAX_TOTAL_CHUNKS {
-                truncated = true;
-                break;
-            }
-            let metadata = match fs::metadata(path) {
+        let mut unreadable_paths: HashSet<String> = HashSet::new();
+        let mut candidates: Vec<(PathBuf, u64, u64)> = Vec::new();
+        for path in candidate_paths {
+            let metadata = match fs::metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) => {
                     log::warn!("search: metadati non letti per {}: {error}", path.display());
+                    unreadable_paths.insert(path.to_string_lossy().to_string());
                     skipped += 1;
                     continue;
                 }
             };
             if metadata.len() > MAX_FILE_BYTES {
                 skipped += 1;
+                continue;
+            }
+            let mtime = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0);
+            candidates.push((path, mtime, metadata.len()));
+        }
+        let file_limit_exceeded = candidates.len() > MAX_FILES;
+        candidates.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        if file_limit_exceeded {
+            candidates.truncate(MAX_FILES);
+        }
+        let total = candidates.len();
+        let mut model_files_ready = model_files_present(&self.model_dir);
+
+        let mut index = SearchIndex::default();
+        let mut chunk_total = 0usize;
+        let mut truncated = false;
+        let mut added = 0usize;
+        let mut reused = 0usize;
+        let mut removed = 0usize;
+        let mut model_checked = false;
+        let mut embed_enabled = false;
+        let mut model_error: Option<String> = None;
+
+        for (position, (path, mtime, size)) in candidates.iter().enumerate() {
+            if chunk_total >= MAX_TOTAL_CHUNKS {
+                truncated = true;
+                break;
+            }
+            let path_string = path.to_string_lossy().to_string();
+            let mut backup = previous.remove(&path_string);
+            let reusable = mode == IndexMode::Incremental
+                && backup.as_ref().map_or(false, |(old_item, old_chunks)| {
+                    old_item.mtime == *mtime
+                        && old_item.size == *size
+                        && !old_chunks.is_empty()
+                        && !(model_files_ready
+                            && old_chunks.iter().any(|chunk| chunk.vector.is_empty()))
+                });
+            if reusable {
+                let entry = backup.take().expect("reusable entry");
+                append_previous_entry(&mut index, &mut chunk_total, &mut truncated, entry);
+                reused += 1;
                 let _ = self.tx.send(SearchMsg::Progress {
                     current: position + 1,
                     total,
                     chunks: chunk_total,
                 });
                 continue;
+            }
+            if !model_checked {
+                model_checked = true;
+                let model_result = self.ensure_model();
+                embed_enabled = model_result.is_ok();
+                if embed_enabled {
+                    model_files_ready = true;
+                }
+                model_error = self.model_error.clone();
+                if let Err(error) = model_result {
+                    if model_error.is_none() {
+                        model_error = Some(error);
+                    }
+                }
             }
 
             let extension = path
@@ -1905,7 +2137,16 @@ impl Worker {
                     Ok(text) => (text, extension.clone()),
                     Err(error) => {
                         log::warn!("search: {} non letto: {error}", path.display());
-                        skipped += 1;
+                        if let Some(entry) = backup.take() {
+                            append_previous_entry(
+                                &mut index,
+                                &mut chunk_total,
+                                &mut truncated,
+                                entry,
+                            );
+                        } else {
+                            skipped += 1;
+                        }
                         let _ = self.tx.send(SearchMsg::Progress {
                             current: position + 1,
                             total,
@@ -1917,7 +2158,11 @@ impl Worker {
             };
             if text.trim().is_empty() {
                 log::warn!("search: {} senza testo riconosciuto", path.display());
-                skipped += 1;
+                if let Some(entry) = backup.take() {
+                    append_previous_entry(&mut index, &mut chunk_total, &mut truncated, entry);
+                } else {
+                    skipped += 1;
+                }
                 let _ = self.tx.send(SearchMsg::Progress {
                     current: position + 1,
                     total,
@@ -1926,6 +2171,7 @@ impl Worker {
                 continue;
             }
             let pieces = chunk_text(&text, MAX_CHUNKS_PER_FILE);
+            let mut pushed = false;
             if !pieces.is_empty() {
                 let item_index = index.items.len();
                 let mut file_chunks = Vec::new();
@@ -1963,21 +2209,27 @@ impl Worker {
                                 .map(|name| name.to_string_lossy().to_string())
                                 .unwrap_or_else(|| path.to_string_lossy().to_string())
                         });
-                    let mtime = metadata
-                        .modified()
-                        .ok()
-                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                        .map(|duration| duration.as_millis() as u64)
-                        .unwrap_or(0);
                     index.items.push(IndexItem {
-                        path: path.to_string_lossy().to_string(),
+                        path: path_string,
                         title,
                         kind: item_kind,
-                        mtime,
-                        size: metadata.len(),
+                        mtime: *mtime,
+                        size: *size,
                     });
                     chunk_total += file_chunks.len();
                     index.chunks.extend(file_chunks);
+                    if backup.take().is_some() {
+                        removed += 1;
+                    }
+                    added += 1;
+                    pushed = true;
+                }
+            }
+            if !pushed {
+                if let Some(entry) = backup.take() {
+                    append_previous_entry(&mut index, &mut chunk_total, &mut truncated, entry);
+                } else {
+                    skipped += 1;
                 }
             }
             let _ = self.tx.send(SearchMsg::Progress {
@@ -1987,12 +2239,31 @@ impl Worker {
             });
         }
 
+        let mut remaining_entries: Vec<(String, (IndexItem, Vec<IndexChunk>))> =
+            previous.into_iter().collect();
+        remaining_entries.sort_by(|left, right| left.0.cmp(&right.0));
+        for (path_string, entry) in remaining_entries {
+            let failed_root = failed_roots
+                .iter()
+                .any(|root| Path::new(&path_string).starts_with(root.as_path()));
+            if unreadable_paths.contains(&path_string) || failed_root {
+                append_previous_entry(&mut index, &mut chunk_total, &mut truncated, entry);
+            } else {
+                removed += 1;
+            }
+        }
+        let changed = mode == IndexMode::Full || added > 0 || removed > 0;
         let items = index.items.len();
         let chunks = index.chunks.len();
-        let save_error = save_index(&self.index_path, &index).err();
-        if let Some(error) = &save_error {
-            log::warn!("search index non salvato: {error}");
-        }
+        let save_error = if changed {
+            let error = save_index(&self.index_path, &index).err();
+            if let Some(error) = &error {
+                log::warn!("search index non salvato: {error}");
+            }
+            error
+        } else {
+            None
+        };
         self.index = Some(index);
 
         let mut final_error = match (model_error, save_error, skipped) {
@@ -2024,8 +2295,12 @@ impl Worker {
             });
         }
         let elapsed_ms = started.elapsed().as_millis() as u64;
+        let mode_label = match mode {
+            IndexMode::Incremental => "incremental",
+            IndexMode::Full => "full",
+        };
         log::info!(
-            "search index: {items} documenti, {chunks} blocchi, {elapsed_ms} ms, roots={}, docs={}",
+            "search index: mode={mode_label}, added={added}, reused={reused}, removed={removed}, {items} documenti, {chunks} blocchi, {elapsed_ms} ms, roots={}, docs={}",
             roots.len(),
             self.docs_dir.display()
         );
@@ -2034,6 +2309,8 @@ impl Worker {
             chunks,
             elapsed_ms,
             error: final_error,
+            incremental: mode == IndexMode::Incremental,
+            changed,
         });
     }
 
@@ -2050,7 +2327,9 @@ impl Worker {
                         hits: Vec::new(),
                         elapsed_ms: started.elapsed().as_millis() as u64,
                         semantic: false,
-                        error: Some("Indice non leggibile. Premi Indicizza ora.".to_string()),
+                        error: Some(
+                            "Indice non leggibile. Premi Forza indicizzazione ora.".to_string(),
+                        ),
                     });
                     return;
                 }
@@ -2067,7 +2346,7 @@ impl Worker {
                 hits: Vec::new(),
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 semantic: false,
-                error: Some("Indice vuoto. Premi Indicizza ora.".to_string()),
+                error: Some("Indice vuoto. Premi Forza indicizzazione ora.".to_string()),
             });
             return;
         }
@@ -2131,7 +2410,7 @@ impl Worker {
                     hits: Vec::new(),
                     elapsed_ms: started.elapsed().as_millis() as u64,
                     semantic: false,
-                    error: Some("Indice vuoto. Premi Indicizza ora.".to_string()),
+                    error: Some("Indice vuoto. Premi Forza indicizzazione ora.".to_string()),
                 });
                 return;
             }
@@ -2148,51 +2427,69 @@ impl Worker {
                     .zip(centroid.iter())
                     .map(|(value, mean)| value - mean)
                     .collect();
-                normalize_vector(&mut centered);
-                Some(centered)
+                let norm = centered
+                    .iter()
+                    .map(|value| value * value)
+                    .sum::<f32>()
+                    .sqrt();
+                if norm <= 1e-12 || !norm.is_finite() {
+                    None
+                } else {
+                    normalize_vector(&mut centered);
+                    Some(centered)
+                }
             }
             _ => None,
         };
-        let semantic = query_centered.is_some();
+        let semantic = query_vector.is_some();
         let mut chunk_sem = vec![0.0f32; index.chunks.len()];
         let mut note_sem = vec![0.0f32; note_chunks.len()];
         let mut top_sem = 0.0f32;
-        if let (Some(query_centered), Some(centroid)) = (&query_centered, &centroid) {
-            for (chunk_index, chunk) in index.chunks.iter().enumerate() {
-                if chunk.vector.is_empty() || chunk.vector.len() != centroid.len() {
-                    continue;
-                }
-                let mut centered: Vec<f32> = chunk
-                    .vector
-                    .iter()
-                    .zip(centroid.iter())
-                    .map(|(value, mean)| value - mean)
-                    .collect();
-                normalize_vector(&mut centered);
-                let sem = cosine(query_centered, &centered);
-                if sem.is_finite() {
-                    chunk_sem[chunk_index] = sem;
-                    if sem > top_sem {
-                        top_sem = sem;
+        if let Some(query_vector) = &query_vector {
+            if let (Some(query_centered), Some(centroid)) = (&query_centered, &centroid) {
+                for (chunk_index, chunk) in index.chunks.iter().enumerate() {
+                    let sem = cosine_centered(query_centered, &chunk.vector, centroid)
+                        .unwrap_or_else(|| cosine(query_vector, &chunk.vector));
+                    if sem.is_finite() {
+                        chunk_sem[chunk_index] = sem;
+                        if sem > top_sem {
+                            top_sem = sem;
+                        }
                     }
                 }
-            }
-            for (chunk_index, chunk) in note_chunks.iter().enumerate() {
-                if chunk.vector.is_empty() || chunk.vector.len() != centroid.len() {
-                    continue;
+                for (chunk_index, chunk) in note_chunks.iter().enumerate() {
+                    let sem = cosine_centered(query_centered, &chunk.vector, centroid)
+                        .unwrap_or_else(|| cosine(query_vector, &chunk.vector));
+                    if sem.is_finite() {
+                        note_sem[chunk_index] = sem;
+                        if sem > top_sem {
+                            top_sem = sem;
+                        }
+                    }
                 }
-                let mut centered: Vec<f32> = chunk
-                    .vector
-                    .iter()
-                    .zip(centroid.iter())
-                    .map(|(value, mean)| value - mean)
-                    .collect();
-                normalize_vector(&mut centered);
-                let sem = cosine(query_centered, &centered);
-                if sem.is_finite() {
-                    note_sem[chunk_index] = sem;
-                    if sem > top_sem {
-                        top_sem = sem;
+            } else {
+                for (chunk_index, chunk) in index.chunks.iter().enumerate() {
+                    if chunk.vector.len() != query_vector.len() {
+                        continue;
+                    }
+                    let sem = cosine(query_vector, &chunk.vector);
+                    if sem.is_finite() {
+                        chunk_sem[chunk_index] = sem;
+                        if sem > top_sem {
+                            top_sem = sem;
+                        }
+                    }
+                }
+                for (chunk_index, chunk) in note_chunks.iter().enumerate() {
+                    if chunk.vector.len() != query_vector.len() {
+                        continue;
+                    }
+                    let sem = cosine(query_vector, &chunk.vector);
+                    if sem.is_finite() {
+                        note_sem[chunk_index] = sem;
+                        if sem > top_sem {
+                            top_sem = sem;
+                        }
                     }
                 }
             }
@@ -2368,17 +2665,24 @@ fn model_files_present(model_dir: &Path) -> bool {
         .all(|name| model_dir.join(name).is_file())
 }
 
-fn push_existing_root(roots: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, path: PathBuf) {
-    if path.is_dir() && seen.insert(path.clone()) {
+fn push_configured_root(roots: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, path: PathBuf) {
+    if seen.insert(path.clone()) {
         roots.push(path);
     }
 }
 
-fn collect_docs(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+fn collect_docs(dir: &Path, out: &mut Vec<PathBuf>) -> bool {
+    let Ok(dir_entries) = fs::read_dir(dir) else {
+        return false;
     };
-    let mut entries: Vec<_> = entries.filter_map(|entry| entry.ok()).collect();
+    let mut all_readable = true;
+    let mut entries = Vec::new();
+    for entry in dir_entries {
+        match entry {
+            Ok(entry) => entries.push(entry),
+            Err(_) => all_readable = false,
+        }
+    }
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name();
@@ -2391,11 +2695,14 @@ fn collect_docs(dir: &Path, out: &mut Vec<PathBuf>) {
             continue;
         };
         if file_type.is_dir() {
-            collect_docs(&path, out);
+            if !collect_docs(&path, out) {
+                all_readable = false;
+            }
         } else if file_type.is_file() {
             out.push(path);
         }
     }
+    all_readable
 }
 
 fn read_document(path: &Path, extension: &str) -> Result<String, String> {
@@ -2537,6 +2844,58 @@ fn cosine(left: &[f32], right: &[f32]) -> f32 {
     dot / denominator
 }
 
+fn append_previous_entry(
+    index: &mut SearchIndex,
+    chunk_total: &mut usize,
+    truncated: &mut bool,
+    entry: (IndexItem, Vec<IndexChunk>),
+) {
+    let (item, chunks) = entry;
+    let remaining = MAX_TOTAL_CHUNKS.saturating_sub(*chunk_total);
+    let kept = chunks.len().min(remaining);
+    if kept < chunks.len() {
+        *truncated = true;
+    }
+    let item_index = index.items.len();
+    for mut chunk in chunks.into_iter().take(kept) {
+        chunk.item = item_index;
+        index.chunks.push(chunk);
+    }
+    *chunk_total += kept;
+    index.items.push(item);
+}
+
+fn cosine_centered(query_centered: &[f32], vector: &[f32], centroid: &[f32]) -> Option<f32> {
+    if query_centered.is_empty()
+        || vector.is_empty()
+        || vector.len() != centroid.len()
+        || query_centered.len() != vector.len()
+    {
+        return None;
+    }
+    let mut dot = 0.0f32;
+    let mut norm = 0.0f32;
+    let mut query_norm = 0.0f32;
+    for (query, (value, mean)) in query_centered
+        .iter()
+        .zip(vector.iter().zip(centroid.iter()))
+    {
+        let centered = *value - *mean;
+        dot += *query * centered;
+        norm += centered * centered;
+        query_norm += *query * *query;
+    }
+    if norm <= 1e-12
+        || query_norm <= 1e-12
+        || !norm.is_finite()
+        || !query_norm.is_finite()
+        || !dot.is_finite()
+    {
+        return None;
+    }
+    Some(dot / norm.sqrt())
+}
+
 fn compute_centroid(chunks: &[IndexChunk], note_chunks: &[NoteChunk]) -> Option<Vec<f32>> {
     let dimension = chunks
         .iter()
@@ -2559,7 +2918,7 @@ fn compute_centroid(chunks: &[IndexChunk], note_chunks: &[NoteChunk]) -> Option<
         }
         count += 1;
     }
-    if count == 0 {
+    if count < 2 {
         return None;
     }
     let scale = 1.0 / count as f32;
@@ -2782,10 +3141,13 @@ fn augment_image_text(labels: &str, combined: &str) -> String {
     let words = word_set(labels);
     let mut output = combined.to_string();
     for (triggers, terms) in IMAGE_LABEL_AUGMENT {
-        if words
-            .iter()
-            .any(|word| triggers.iter().any(|trigger| word.contains(trigger)))
-        {
+        if words.iter().any(|word| {
+            let word = word.as_str();
+            triggers.iter().any(|trigger| {
+                let trigger = *trigger;
+                word == trigger || word.strip_suffix('s') == Some(trigger)
+            })
+        }) {
             output.push_str(terms);
         }
     }
