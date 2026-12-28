@@ -1,8 +1,30 @@
+<p align="center">
+  <img src="logo.jpeg" alt="H2O Launcher — Semplice, veloce, minimalista" width="360">
+</p>
+<p align="center">
+  <a href="https://github.com/reverseloop-dev"><img src="logo-rl-dev.png" alt="reverseloop-dev — github.com/reverseloop-dev" width="300"></a>
+</p>
+
 # H2O Launcher
 
-**Android 8.0 o successivo (API 26)** · APK universale per **`arm64-v8a` e `x86_64`** · [Release v1.1](https://github.com/reverseloop-dev/H2Olauncher/releases/tag/v1.1)
+**Android 8.0 o successivo (API 26)** · APK universale per **`arm64-v8a` e `x86_64`** · [Release v1.1](https://github.com/reverseloop-dev/H2Olauncher/releases/tag/v1.1) · [Repository GitHub](https://github.com/reverseloop-dev/H2Olauncher/tree/main)
 
-H2O Launcher è un launcher Android gratuito, riprogettato con **Material Design 3**. Riunisce sei pagine — Home/Preferiti, Usate spesso, Cartelle/Tutte le app, Note, Risorse e Cerca — e permette di cercare foto e documenti direttamente sul dispositivo, anche senza connessione dopo il download iniziale del modello.
+**H2O Launcher** è un launcher Android gratuito e open source creato da **reverseloop-dev**, progettato con **Material Design 3**. Mette al primo posto **privacy, velocità e pieno controllo** del telefono.
+
+Nasce da un'esigenza personale: trascrivere post-it, note e note audio senza installare app di terze parti che potessero inviare quei contenuti all'esterno. Per questo H2O integra modelli che lavorano **direttamente sul dispositivo**: la trascrizione vocale e la ricerca semantica non richiedono servizi cloud, e la connessione serve solo al download iniziale dei modelli.
+
+## Punti di forza
+
+- **Privacy locale**: foto, documenti, embedding, post-it e trascrizioni restano sul telefono. Nessun invio a servizi esterni.
+- **Trascrizione vocale con tinyASR di Telegram**: H2O usa **tinyASR**, il modello ASR di Telegram, per la dettatura e la trascrizione delle note audio in italiano, inglese, spagnolo e portoghese. È il predefinito, funziona offline e offre l'anteprima live durante la dettatura.  
+  [GitHub dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) · [Hugging Face](https://huggingface.co/TelegramMessenger/TinyASR) · [benchmark](https://dkaraush.github.io/tinyasr/benchmark.html). In alternativa è disponibile **Whisper locale** per termini medici, tecnici, astronomici e vocabolario specialistico.
+- **Ricerca semantica locale**: H2O usa il modello **multilingual-e5-small** (ONNX int8) tramite [fastembed-rs](https://github.com/Anush008/fastembed-rs) per la ricerca ibrida semantica + lessicale di documenti, email (`.eml`), testi/esportazioni di chat, post-it e note audio.  
+  [Hugging Face `intfloat/multilingual-e5-small`](https://huggingface.co/intfloat/multilingual-e5-small) · [versione Xenova](https://huggingface.co/Xenova/multilingual-e5-small).
+- **Ricerca visiva e OCR on-device**: le foto vengono indicizzate con etichette visive e OCR di [ML Kit](https://developers.google.com/ml-kit/vision/image-labeling/android) senza caricarle online.
+- **Leggero, veloce, reattivo**: interfaccia nativa in Rust (`eframe`/`egui`), avvio rapido, ricerca ibrida semantica + lessicale e trascrizione con modelli in cache e worker persistente.
+- **Molte funzioni, pieno controllo**: sei pagine (Home/Preferiti, Usate spesso, Cartelle, Note, Risorse, Cerca), temi e sfondi, monitoraggio CPU/RAM/batteria/rete, blocco microfono e fotocamera, font OpenDyslexic.
+
+**L'obiettivo** è una ricerca semantica completa dei file del telefono — foto, documenti, email, chat, post-it e note audio — con modelli locali. **tinyASR** e il modello semantico locale sono il pezzo forte del launcher: H2O vuole restare leggero, veloce, reattivo e accessibile, con molte funzionalità e il pieno controllo dei propri dati.
 
 La versione **1.1** include **temi, note con dettatura e trascrizione, e ricerca semantica e visiva locale.** Il progetto è in evoluzione; possono restare bug e la ricerca continua a essere migliorata.
 
